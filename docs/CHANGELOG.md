@@ -2,7 +2,7 @@
 
 ## 261215190914.0.0 - 2026-12-15
 
-- Release image: Debian snapshot 20261215T120000Z, and packages already in the base image are upgraded from it. This fixes 18 HIGH findings in `apt`, `util-linux`, `glibc`, PAM, `zstd` and `zlib` (among them CVE-2026-109518, CVE-2026-53613, CVE-2026-136270, CVE-2025-6020, CVE-2026-124851 and CVE-2026-85091) that the image scan reported on this release (PHAROS-362).
+- Release image: base `debian:bookworm-slim` of 2026-11-24 and Debian snapshot 20261215T120000Z, with packages already in the base image upgraded from it. This fixes 18 HIGH findings in `apt`, `util-linux`, `glibc`, PAM, `zstd` and `zlib` (among them CVE-2026-109518, CVE-2026-53613, CVE-2026-136270, CVE-2025-6020, CVE-2026-124851 and CVE-2026-85091) that the image scan reported on this release (PHAROS-362).
 - Fleet shows each host's service lights beside the watched CVE results; selecting a host opens its service groups, status labels and watched counts, with keyboard navigation between hosts. The receiver accepts beacon reports v4 through v8; a beacon keeps sending v7 unless configured with `PHAROS_HOSTDASH_FILE`. Expired service evidence loses its colours, and local board links come only from server configuration (PHAROS-359).
 - Update OpenID Connect to 4.1.0, `serde_json` to 1.0.157 and `url` to 2.5.9 for the dependency audit; allow the 14 exact second versions the new OpenID Connect tree brings, each with its reason (PHAROS-360, PHAROS-361 tracks their removal).
 - Accept RUSTSEC-2026-0543 with its reason in `deny.toml`: `chrono` is flagged unmaintained, with no vulnerability, and arrives only through OpenID Connect and OAuth2 for ID-token timestamps (PHAROS-354).
