@@ -32,7 +32,22 @@ external-default-features = "allow"
 allow = []
 deny = []
 skip = [
-  { crate = "base64@0.21.7", reason = "reqwest/oauth2 still carries base64 0.21 while pharos-beacon's ureq carries base64 0.22; accepted until either stack converges." },
+  # PHAROS-360: OpenID Connect 4.1 requires both generations of RustCrypto.
+  # Only the exact second versions are allowed. Recheck on upgrades (PHAROS-361).
+  { crate = "block-buffer@0.12.2", reason = "Digest 0.11 uses 0.12 alongside the Digest 0.10 stack on 0.10." },
+  { crate = "const-oid@0.10.3", reason = "The new elliptic-curve stack uses 0.10 while RSA 0.9 uses 0.9." },
+  { crate = "cpufeatures@0.3.0", reason = "SHA-2 0.11 uses 0.3 while SHA-2 0.10 uses 0.2." },
+  { crate = "crypto-common@0.2.2", reason = "Digest 0.11 uses 0.2 while Digest 0.10 uses 0.1." },
+  { crate = "der@0.8.3", reason = "The new elliptic-curve stack uses DER 0.8 while RSA uses DER 0.7." },
+  { crate = "digest@0.11.3", reason = "Ed25519 and ECDSA use 0.11 while RSA and HMAC 0.12 use 0.10." },
+  { crate = "getrandom@0.4.3", reason = "OpenID Connect uses 0.4 while ring and pharosd use 0.2." },
+  { crate = "hmac@0.13.0", reason = "RFC 6979 uses 0.13 while OpenID Connect still depends directly on 0.12." },
+  { crate = "pem-rfc7468@1.0.0", reason = "DER 0.8 uses 1.0 while DER 0.7 uses 0.7." },
+  { crate = "pkcs8@0.11.0", reason = "The new elliptic-curve stack uses 0.11 while RSA 0.9 uses 0.10." },
+  { crate = "rand_core@0.10.1", reason = "The new elliptic-curve stack uses 0.10 while RSA 0.9 uses 0.6." },
+  { crate = "sha2@0.11.3", reason = "Ed25519 and ECDSA use 0.11 while OpenID Connect directly requires 0.10." },
+  { crate = "signature@3.0.0", reason = "Ed25519 and ECDSA use 3.x while RSA still uses 2.x." },
+  { crate = "spki@0.8.1", reason = "The new PKCS#8 stack uses 0.8 while RSA 0.9 uses 0.7." },
 ]
 
 [sources]
