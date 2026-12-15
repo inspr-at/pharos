@@ -11,8 +11,8 @@ COPY . .
 RUN GIT_COMMIT="${GIT_COMMIT}" cargo build --release --locked -p pharosd -p pharos-beacon -p pharos-cli \
     && strip target/release/pharosd target/release/pharos-beacon target/release/pharos
 
-FROM debian:bookworm-slim@sha256:7ff6ba31527b9e336162fa061746c366c4b2032f4d2cff2078bea43f78efe3f8
-ARG DEBIAN_SNAPSHOT=20261031T120000Z
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG DEBIAN_SNAPSHOT=20261215T120000Z
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # git: the beacon shells out to it for commits-behind (rev-list HEAD..@{u}).
 # restic: optional PHAROS_BACKUP_MODE=restic collector; no credentials are
@@ -28,8 +28,15 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # release removing emSign ECC Root CA - G3 and Comodo AAA Services root. It also carries
 # libbrotli1 1.0.9-2+deb12u1 and libssl3/openssl 3.0.22-1~deb12u2; the base image ships
 # none of them, so apt takes those from this snapshot without a pin.
-# Keep the explicit PCRE2 pin aligned with the refreshed snapshot. libexpat1 is pinned because the
-# base image already ships it and apt would otherwise keep the vulnerable deb12u4 (CVE-2025-59375, CVE-2026-77214). HTTP transport
+# PHAROS-362: the base is the 2026-11-24 bookworm-slim (debuerreotype 865e49bb),
+# which already ships the fixed apt 2.6.2 (CVE-2026-109518), so no vulnerable apt
+# runs here. Packages the base still ships unfixed (util-linux, glibc, PAM, zstd,
+# zlib) are upgraded from the same immutable snapshot, which keeps the result
+# reproducible. HTTP with Check-Valid-Until: no does not stop a replay of older
+# signed metadata; release.yml's candidate scan refuses an image that carries
+# known fixed HIGH/CRITICAL findings, which limits but does not exclude that.
+# Keep the explicit PCRE2 pin aligned with the refreshed snapshot. libexpat1 is not in the base image;
+# the install below pins it to the fixed deb12u5 (CVE-2025-59375, CVE-2026-77214). HTTP transport
 # is safe here because apt verifies Debian's signed Release metadata and package
 # hashes.
 RUN printf '%s\n' \
@@ -48,6 +55,7 @@ RUN printf '%s\n' \
       'Check-Valid-Until: no' \
       > /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends git ca-certificates=20250419~deb12u2 iputils-ping \
       libpcre2-8-0=10.42-1+deb12u2 libexpat1=2.5.0-1+deb12u5 openssh-client restic \
     && setcap -r /usr/bin/ping \
