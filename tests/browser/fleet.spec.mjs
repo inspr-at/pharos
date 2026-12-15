@@ -502,15 +502,19 @@ test.describe("HostDash drill-down", () => {
   test("links, keys and picker browse hosts alphabetically and return to Fleet", async ({ page }) => {
     await page.goto("/hosts/apollo");
     const heading = page.getByRole("heading", { level: 1 });
+    const picker = page.getByRole("combobox", { name: "Choose host" });
     await page.getByRole("link", { name: "Previous host", exact: true }).click();
     await expect(heading).toHaveText("zeus");
     await page.getByRole("link", { name: "Next host", exact: true }).click();
     await expect(heading).toHaveText("apollo");
+    // The heading is server-rendered. The picker becomes visible when
+    // DOMContentLoaded installs keyboard navigation on each new document.
+    await expect(picker).toBeVisible();
     await page.keyboard.press("ArrowRight");
     await expect(heading).toHaveText("ares");
+    await expect(picker).toBeVisible();
     await page.keyboard.press("ArrowLeft");
     await expect(heading).toHaveText("apollo");
-    const picker = page.getByRole("combobox", { name: "Choose host" });
     await picker.selectOption({ label: "demeter" });
     await expect(heading).toHaveText("demeter");
     await expect(picker.locator("option:checked")).toHaveText("demeter");
