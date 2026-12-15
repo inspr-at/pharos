@@ -2,11 +2,11 @@
   "schema": "inspr.release-coordinate.v2",
   "schema_version": 2,
   "version_scheme": "inspr-calver-3",
-  "version": "261031180823.0.0",
+  "version": "261215190914.0.0",
   "release_channel": "stable",
-  "release_sequence": 29,
+  "release_sequence": 30,
   "ecosystem_versions": {
-    "cargo_semver": "261031180823.0.0"
+    "cargo_semver": "261215190914.0.0"
   },
   "migration_anchor": {
     "last_legacy_version": "0.2.0",

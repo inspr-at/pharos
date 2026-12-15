@@ -1,7 +1,9 @@
 # Pharos Changelog
 
-## Unreleased
+## 261215190914.0.0 - 2026-12-15
 
+- Fleet shows each host's service lights beside the watched CVE results; selecting a host opens its service groups, status labels and watched counts, with keyboard navigation between hosts. The receiver accepts beacon reports v4 through v8; a beacon keeps sending v7 unless configured with `PHAROS_HOSTDASH_FILE`. Expired service evidence loses its colours, and local board links come only from server configuration (PHAROS-359).
+- Update OpenID Connect to 4.1.0, `serde_json` to 1.0.157 and `url` to 2.5.9 for the dependency audit; allow the 14 exact second versions the new OpenID Connect tree brings, each with its reason (PHAROS-360, PHAROS-361 tracks their removal).
 - Accept `PHAROS_OPERATOR_TOKEN=<token>` in the CLI operator token file and prefer a non-empty `PHAROS_OPERATOR_TOKEN` environment value over the file (PHAROS-353).
 
 ## 261031180823.0.0 - 2026-10-31
