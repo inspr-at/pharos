@@ -58,11 +58,44 @@ function report(now, { name, role, seen, interval = HOUR, kernel, nextBoot, behi
   };
 }
 
+// The projected service time ages independently of beacon receipt time.
+function board(host, generated, rows) {
+  return {
+    schema: "inspr.hostdash.services.v1",
+    host,
+    generated,
+    services: rows.map(([group, name, state], index) => ({
+      id: "svc-" + (index + 1).toString(16).padStart(16, "0"),
+      group,
+      name,
+      state,
+    })),
+  };
+}
+
 function reports(now) {
   return [
     report(now, { name: "ares", role: "Server", seen: 2 * MINUTE, kernel: VULNERABLE, behind: 12, age: 74 }),
-    report(now, { name: "athena", role: "Server", seen: 5 * MINUTE, kernel: VULNERABLE, nextBoot: FIXED }),
-    report(now, { name: "demeter", role: "Server", seen: MINUTE, kernel: FIXED }),
+    {
+      ...report(now, { name: "athena", role: "Server", seen: 5 * MINUTE, kernel: VULNERABLE, nextBoot: FIXED }),
+      report_version: 8,
+      hostdash: board("athena", now - 6 * MINUTE, [["Storage", "Archive", "running"]]),
+    },
+    {
+      ...report(now, { name: "demeter", role: "Server", seen: MINUTE, kernel: FIXED }),
+      report_version: 8,
+      hostdash: board("demeter", now - MINUTE, [
+        ["Network & routing", "Resolver", "running"],
+        ["Network & routing", "Web proxy", "fault"],
+        ["Maintenance", "Nightly backup", "ok"],
+        ["Maintenance", "Importer", "stopped"],
+        ["Monitoring", "Audio", "muted"],
+        ["Monitoring", "Recorder", "unknown"],
+        // Exercise wrapping of both a full light strip and an unbroken label.
+        ["Monitoring", "RegionalServiceObservationAndReportingCoordinator", "running"],
+        ...Array.from({ length: 33 }, (_, i) => ["Workers", "Worker " + (i + 1), "running"]),
+      ]),
+    },
     report(now, { name: "hermes", role: "Server", seen: 3 * HOUR, kernel: FIXED }),
     report(now, { name: "hades", role: "Server", seen: 2 * DAY, kernel: VULNERABLE, age: 74 }),
     report(now, { name: "zeus", role: "Server", seen: 9 * MINUTE, kernel: "5.4.1" }),

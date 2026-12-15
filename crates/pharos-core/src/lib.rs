@@ -8,11 +8,16 @@
 pub mod contact;
 pub mod cve_status;
 pub mod fleet_data;
+mod hostdash;
 pub mod image_identity;
 pub mod public_path;
 pub mod secret_input;
 pub mod updates_due;
 
+pub use hostdash::{
+    HostdashService, HostdashSnapshot, HostdashState, HOSTDASH_SCHEMA, HOSTDASH_TTL_SECS,
+    MAX_HOSTDASH_BYTES,
+};
 pub use image_identity::{
     classify_image_identity, classify_media_type, parse_image_descriptor_format,
     resolve_config_digest_from_image_archive, ImageConfigDigestCache, ImageDescriptorMeasurement,
@@ -316,6 +321,13 @@ pub struct Host {
     /// declared service intent stays in the manifest.
     #[serde(default)]
     pub service_observations: Vec<ServiceObservation>,
+    /// Optional host evidence. Freshness follows its own source timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostdash: Option<HostdashSnapshot>,
+    /// A configured board could not supply a current snapshot. Never infer
+    /// opt-in from the wire version alone (old stores may lack a version).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hostdash_unavailable: bool,
     /// Latest non-secret backup runtime observations from the beacon.
     /// Declared backup intent and enrollment policy are modeled elsewhere.
     #[serde(default)]
@@ -1836,22 +1848,26 @@ pub fn heartbeat_late_after_secs(interval_secs: u64, grace_secs: u64) -> u64 {
 // later failed attempt no longer erases the last successful restore.
 // `deny_unknown_fields` makes any addition breaking for an older consumer, so
 // the version moves with it and the rollout order in README applies: control
-// plane first, then beacons. Known browser clients still emit v4, so the
-// control plane keeps accepting v4, v5 and v6 as supported predecessors.
-pub const HOST_REPORT_SCHEMA: &str = "inspr.pharos.host-report.v7";
-pub const HOST_REPORT_VERSION: u16 = 7;
-pub const PREVIOUS_HOST_REPORT_SCHEMA: &str = HOST_REPORT_V6_SCHEMA;
-pub const PREVIOUS_HOST_REPORT_VERSION: u16 = HOST_REPORT_V6_VERSION;
+// plane first, then beacons. PHAROS-359 adds optional service snapshots
+// in v8. The control plane still accepts v4 through v7, including known
+// browser clients and beacons without a snapshot.
+pub const HOST_REPORT_SCHEMA: &str = "inspr.pharos.host-report.v8";
+pub const HOST_REPORT_VERSION: u16 = 8;
+pub const PREVIOUS_HOST_REPORT_SCHEMA: &str = HOST_REPORT_V7_SCHEMA;
+pub const PREVIOUS_HOST_REPORT_VERSION: u16 = HOST_REPORT_V7_VERSION;
 pub const HOST_REPORT_V4_SCHEMA: &str = "inspr.pharos.host-report.v4";
 pub const HOST_REPORT_V4_VERSION: u16 = 4;
 pub const HOST_REPORT_V5_SCHEMA: &str = "inspr.pharos.host-report.v5";
 pub const HOST_REPORT_V5_VERSION: u16 = 5;
 pub const HOST_REPORT_V6_SCHEMA: &str = "inspr.pharos.host-report.v6";
 pub const HOST_REPORT_V6_VERSION: u16 = 6;
-pub const SUPPORTED_HOST_REPORT_CONTRACTS: [(&str, u16); 4] = [
+pub const HOST_REPORT_V7_SCHEMA: &str = "inspr.pharos.host-report.v7";
+pub const HOST_REPORT_V7_VERSION: u16 = 7;
+pub const SUPPORTED_HOST_REPORT_CONTRACTS: [(&str, u16); 5] = [
     (HOST_REPORT_V4_SCHEMA, HOST_REPORT_V4_VERSION),
     (HOST_REPORT_V5_SCHEMA, HOST_REPORT_V5_VERSION),
     (HOST_REPORT_V6_SCHEMA, HOST_REPORT_V6_VERSION),
+    (HOST_REPORT_V7_SCHEMA, HOST_REPORT_V7_VERSION),
     (HOST_REPORT_SCHEMA, HOST_REPORT_VERSION),
 ];
 
@@ -1889,6 +1905,13 @@ pub struct HostReport {
     pub kernel: Option<KernelPosture>,
     #[serde(default)]
     pub service_observations: Vec<ServiceObservation>,
+    /// Optional host evidence. Freshness follows its own source timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostdash: Option<HostdashSnapshot>,
+    /// A configured board could not supply a current snapshot. Never infer
+    /// opt-in from the wire version alone (old stores may lack a version).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hostdash_unavailable: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backup_observations: Vec<BackupObservation>,
     /// Previous successful host-to-Pharos report submission round trip, in
@@ -1927,7 +1950,18 @@ impl HostReport {
         if self.version == HOST_REPORT_V5_VERSION && self.deployed_artifact.is_some() {
             return Err("report v5 must not carry v6 deployed artifact evidence".to_string());
         }
-        if self.version < HOST_REPORT_VERSION
+        if self.hostdash_unavailable
+            && (self.version <= HOST_REPORT_V7_VERSION || self.hostdash.is_some())
+        {
+            return Err("unavailable HostDash requires v8 without a snapshot".into());
+        }
+        if let Some(snapshot) = &self.hostdash {
+            if self.version <= HOST_REPORT_V7_VERSION {
+                return Err("HostDash snapshots require report v8 or later".into());
+            }
+            snapshot.validate_for(&self.name)?;
+        }
+        if self.version < HOST_REPORT_V7_VERSION
             && backup_observations_carry_restore_history(&self.backup_observations)
         {
             return Err(format!(
@@ -2735,8 +2769,7 @@ mod tests {
 
     #[test]
     fn previous_host_report_must_not_carry_deployed_artifact_evidence() {
-        // v5 is the last contract without deployed-artifact evidence; v6 (the
-        // current predecessor since PHAROS-304) carries it.
+        // v5 is the last contract without deployed-artifact evidence.
         let mut report = HostReport {
             schema: HOST_REPORT_V5_SCHEMA.to_string(),
             version: HOST_REPORT_V5_VERSION,
@@ -2754,6 +2787,8 @@ mod tests {
             inbound_rtt_ms: None,
             location: None,
             preferences: Default::default(),
+            hostdash: None,
+            hostdash_unavailable: false,
             deployed_artifact: Some(measured_artifact()),
         };
         assert!(report.validate_contract().is_err());
@@ -3243,6 +3278,8 @@ mod tests {
             inbound_rtt_ms: Some(5),
             location: None,
             preferences: Default::default(),
+            hostdash: None,
+            hostdash_unavailable: false,
             deployed_artifact: None,
         };
         valid.validate_contract().unwrap();
@@ -3519,8 +3556,15 @@ mod tests {
             inbound_rtt_ms: None,
             location: None,
             preferences: HostPreferences::default(),
+            hostdash: None,
+            hostdash_unavailable: false,
             deployed_artifact: None,
         };
+        report
+            .validate_contract()
+            .expect("current report carries restore history");
+        report.schema = HOST_REPORT_V7_SCHEMA.into();
+        report.version = HOST_REPORT_V7_VERSION;
         report
             .validate_contract()
             .expect("v7 carries restore history");
@@ -3618,6 +3662,8 @@ mod tests {
             inbound_rtt_ms: None,
             location: None,
             preferences: Default::default(),
+            hostdash: None,
+            hostdash_unavailable: false,
             deployed_artifact: None,
         };
         report

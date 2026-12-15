@@ -14,6 +14,8 @@ const PAGES = [
   "/cves/CVE-2000-1001",
   "/cves/CVE-2000-1002",
   "/hosts/ares",
+  "/hosts/demeter",
+  "/hosts/athena",
   "/hosts/artemis",
   "/hosts/selene",
   "/hosts/nyx",
@@ -409,6 +411,133 @@ test.describe("CVE page", () => {
     await page.goto("/cves/CVE-2000-1005");
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("Example overflow");
     await expect(page.locator(".eyebrow")).toContainText("Fixed");
+  });
+});
+
+test.describe("HostDash drill-down", () => {
+  test("a strip opens every service in board order alongside watched CVEs", async ({ page }) => {
+    const violations = watchForViolations(page);
+    await page.goto("/");
+    const row = hostRow(page, "demeter");
+    await expect(row).toContainText("1 high");
+    const strip = row.locator("a[data-service-strip]");
+    const lights = strip.locator("[data-service-light]");
+    await expect(strip).toBeVisible();
+    await expect(lights).toHaveCount(40);
+    await expect(lights.last()).toBeVisible();
+    await expect(lights.first()).toHaveAttribute("title", /Resolver.*Running/i);
+    await expect(lights.nth(1)).toHaveAttribute("title", /Web proxy.*Fault/i);
+    await expect(lights.nth(5)).toHaveAttribute("data-state", "unknown");
+    await strip.click();
+    await expect(page).toHaveURL(/\/hosts\/demeter#services$/);
+
+    const board = page.locator("[data-board]");
+    await expect(board).toHaveAccessibleName("HostDash services");
+    await expect(board).toBeInViewport();
+    await expect(board).toContainText("Network & routing");
+    const rows = board.locator(".service-row");
+    await expect(rows).toHaveCount(40);
+    for (const [i, [name, state]] of [
+      ["Resolver", "Running"],
+      ["Web proxy", "Fault"],
+      ["Nightly backup", "Last run OK"],
+      ["Importer", "Stopped"],
+      ["Audio", "Muted"],
+      ["Recorder", "Unknown"],
+    ].entries()) {
+      await expect(rows.nth(i)).toContainText(name);
+      await expect(rows.nth(i).locator(".service-state")).toHaveText(state);
+    }
+    await expect(rows.last()).toContainText("Worker 33");
+    await expect(page.getByRole("link", { name: "CVE-2000-1002" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open locally" })).toHaveAttribute(
+      "href", "https://demeter.example.test/",
+    );
+    // The local board is a destination, never a request made by this page.
+    expect(violations).toEqual([]);
+  });
+
+  test("service search, watched count and expiry while the user is typing", async ({ page }) => {
+    await page.clock.install();
+    await page.goto("/hosts/demeter");
+    const board = page.locator("[data-board]");
+    const count = board.locator(".board-cves");
+    await expect(count).toContainText("2 open");
+    await expect(count).toContainText("2 unverified");
+    await expect(count).toHaveAttribute("href", "#watched");
+    await expect(page.locator("#watched")).toContainText("Watched CVEs");
+    const search = board.getByRole("searchbox", { name: "Search services" });
+    await search.fill("routing");
+    await page.keyboard.press("ArrowLeft");
+    await expect(page).toHaveURL(/\/hosts\/demeter$/);
+    await expect(board.locator(".service-row:visible")).toHaveCount(2);
+    await search.fill("zero matches");
+    await expect(board.locator("[data-no-services]")).toBeVisible();
+    await search.fill("Resolver");
+    await expect(board.locator(".service-row:visible")).toHaveCount(1);
+    await page.clock.fastForward(305_000);
+    await expect(board.locator("[data-service-summary]")).toHaveText("Service report expired");
+    await expect(board.locator('[data-state="running"]')).toHaveCount(0);
+    await expect(board.locator(".service-row:visible .service-state")).toHaveText("Unknown");
+  });
+
+  test("an expired light goes dark even on a live beacon, distinct from no service report", async ({ page }) => {
+    await page.goto("/");
+    const row = hostRow(page, "athena");
+    await expect(row).toContainText("Online");
+    const light = row.locator("[data-service-light]");
+    await expect(light).toHaveAttribute("data-state", "unknown");
+    await expect(light).not.toHaveAttribute("title", /Running/i);
+    await row.locator("a.hostname").click();
+    const board = page.locator("[data-board]");
+    await expect(board).toContainText("Service report expired");
+    await expect(board.locator(".service-state")).toHaveText("Unknown");
+    await expect(page.getByRole("link", { name: "Open locally" })).toHaveCount(0);
+
+    await page.goto("/hosts/artemis");
+    await expect(board).toContainText("No service report");
+    await expect(board.locator(".service-row")).toHaveCount(0);
+  });
+
+  test("links, keys and picker browse hosts alphabetically and return to Fleet", async ({ page }) => {
+    await page.goto("/hosts/apollo");
+    const heading = page.getByRole("heading", { level: 1 });
+    await page.getByRole("link", { name: "Previous host", exact: true }).click();
+    await expect(heading).toHaveText("zeus");
+    await page.getByRole("link", { name: "Next host", exact: true }).click();
+    await expect(heading).toHaveText("apollo");
+    await page.keyboard.press("ArrowRight");
+    await expect(heading).toHaveText("ares");
+    await page.keyboard.press("ArrowLeft");
+    await expect(heading).toHaveText("apollo");
+    const picker = page.getByRole("combobox", { name: "Choose host" });
+    await picker.selectOption({ label: "demeter" });
+    await expect(heading).toHaveText("demeter");
+    await expect(picker.locator("option:checked")).toHaveText("demeter");
+    await expect(page.locator("[data-board] .service-row")).toHaveCount(40);
+    await page.locator("a.back").click();
+    await expect(heading).toHaveText("Fleet");
+  });
+
+  test("all lights, long labels and navigation fit a narrow phone", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 680 });
+    await page.goto("/");
+    const strip = hostRow(page, "demeter").locator("[data-service-strip]");
+    await expect(strip).toBeVisible();
+    const fits = (elements) => elements.evaluateAll((items) => items.every((node) => {
+      const box = node.getBoundingClientRect();
+      return box.width > 0 && box.left >= 0 && box.right <= document.documentElement.clientWidth;
+    }));
+    const lights = strip.locator("[data-service-light]");
+    await expect(lights).toHaveCount(40);
+    expect(await fits(lights)).toBe(true);
+    await strip.click();
+    const rows = page.locator("[data-board] .service-row");
+    await expect(rows).toHaveCount(40);
+    expect(await fits(rows.locator(".service-state"))).toBe(true);
+    await expect(page.getByLabel("Choose host")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth))
+      .toBeLessThanOrEqual(0);
   });
 });
 

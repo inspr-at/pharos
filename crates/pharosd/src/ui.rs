@@ -104,12 +104,65 @@ pub(super) fn fleet_view(state: &AppState) -> FleetView {
         .as_deref()
         .map(|runtime| runtime.snapshot(now))
         .unwrap_or_default();
-    FleetView::build(
+    let mut view = FleetView::build(
         state.fleet_data.as_deref().map(FleetDataRuntime::view),
         state.store.list(),
         probes,
         now,
-    )
+    );
+    for row in &mut view.rows {
+        row.board_link = state.board_links.get(&row.name).cloned();
+    }
+    view
+}
+
+// Only the operator can supply destinations. Never accept one from a beacon.
+pub(super) fn board_links(
+    raw: Option<&str>,
+) -> Result<std::collections::BTreeMap<String, String>, &'static str> {
+    let Some(raw) = raw else {
+        return Ok(Default::default());
+    };
+    let mut links: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(raw).map_err(|_| "expected a JSON object")?;
+    for target in links.values_mut() {
+        let url = url::Url::parse(target).map_err(|_| "invalid local board URL")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || url.query().is_some()
+            || url.path() != "/"
+            || !matches!(
+                target.strip_prefix(url.origin().ascii_serialization().as_str()),
+                Some("" | "/")
+            )
+        {
+            return Err("expected a canonical HTTP(S) origin");
+        }
+        *target = url.into();
+    }
+    Ok(links)
+}
+
+#[test]
+fn operator_links_are_plain_web_origins() {
+    assert!(board_links(None).unwrap().is_empty());
+    assert_eq!(
+        board_links(Some(r#"{"node-a":"https://board.example.test"}"#)).unwrap()["node-a"],
+        "https://board.example.test/"
+    );
+    for invalid in [
+        "javascript:void(0)",
+        "//node-a",
+        "https://user@node-a/",
+        "https://node-a/?id=123",
+        "http://node-a/redirect",
+        "http://node-a/#fragment",
+    ] {
+        assert!(board_links(Some(&serde_json::json!({"node-a":invalid}).to_string())).is_err());
+    }
 }
 
 pub(super) async fn home(

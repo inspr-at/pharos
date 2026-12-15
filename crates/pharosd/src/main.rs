@@ -61,6 +61,7 @@ struct AppState {
     beacon_auth: BeaconAuth,
     host_probes: Option<Arc<HostProbeRuntime>>,
     fleet_data: Option<Arc<FleetDataRuntime>>,
+    board_links: Arc<std::collections::BTreeMap<String, String>>,
     public_base_path: PublicBasePath,
     started_at: i64,
 }
@@ -625,6 +626,10 @@ async fn main() {
         beacon_auth: startup.beacon_auth,
         host_probes: host_probes.clone(),
         fleet_data: FleetDataRuntime::from_env(),
+        board_links: Arc::new(
+            ui::board_links(env_nonempty("PHAROS_HOSTDASH_LINKS").as_deref())
+                .expect("Invalid HostDash links"),
+        ),
         public_base_path: startup.public_base_path.clone(),
         started_at: now_unix(),
     };
@@ -688,6 +693,7 @@ mod tests {
             beacon_auth,
             host_probes: None,
             fleet_data: None,
+            board_links: Default::default(),
             public_base_path: PublicBasePath::root(),
             started_at: now_unix(),
         }
@@ -728,6 +734,8 @@ mod tests {
             inbound_rtt_ms: None,
             location: None,
             preferences: Default::default(),
+            hostdash: None,
+            hostdash_unavailable: false,
             deployed_artifact: None,
         }
     }
@@ -855,7 +863,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn report_schemas_v6_and_v7_pass_on_a_pharos1_store_with_its_tokens() {
+    async fn report_schemas_v6_to_v8_pass_on_a_pharos1_store_with_its_tokens() {
         let path = temp_path("pharos1-store");
         std::fs::write(&path, include_str!("testdata/pharos1-store.json"))
             .expect("store fixture written");
@@ -867,6 +875,10 @@ mod tests {
             (
                 pharos_core::HOST_REPORT_V6_SCHEMA,
                 pharos_core::HOST_REPORT_V6_VERSION,
+            ),
+            (
+                pharos_core::HOST_REPORT_V7_SCHEMA,
+                pharos_core::HOST_REPORT_V7_VERSION,
             ),
             (
                 pharos_core::HOST_REPORT_SCHEMA,
@@ -952,6 +964,80 @@ mod tests {
                 .await
                 .unwrap();
             assert!(bytes.is_empty(), "{}", String::from_utf8_lossy(&bytes));
+        }
+    }
+
+    #[tokio::test]
+    async fn hostdash_reports_only_accept_authenticated_matching_service_data() {
+        let state = report_test_state();
+        register_test_token(&state, "ares", "valid-token");
+        let app = build_router(state.clone());
+        let mut valid = serde_json::to_value(test_report("ares")).unwrap();
+        valid["hostdash"] = json!({
+            "schema": pharos_core::HOSTDASH_SCHEMA,
+            "host": "ares",
+            "generated": now_unix(),
+            "services": [
+                {"id":"svc-0123456789abcdef","group":"Web","name":"API","state":"running"}
+            ],
+        });
+        for (field, value, token, expected) in [
+            (
+                "/hostdash/host",
+                "athena",
+                "valid-token",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/hostdash/services/0/name",
+                "<invalid>",
+                "valid-token",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                "/hostdash/services/0/state",
+                "invalid",
+                "valid-token",
+                StatusCode::UNPROCESSABLE_ENTITY,
+            ),
+            (
+                "/hostdash/host",
+                "ares",
+                "wrong-token",
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "/hostdash/host",
+                "ares",
+                "valid-token",
+                StatusCode::NO_CONTENT,
+            ),
+        ] {
+            let mut body = valid.clone();
+            *body.pointer_mut(field).unwrap() = json!(value);
+            let response = tower::ServiceExt::oneshot(
+                app.clone(),
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/report")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), expected);
+            assert!(axum::body::to_bytes(response.into_body(), 1)
+                .await
+                .unwrap()
+                .is_empty());
+            let saved = state.store.get("ares").unwrap();
+            assert_eq!(
+                saved.last_seen.is_some(),
+                expected == StatusCode::NO_CONTENT
+            );
+            assert_eq!(saved.hostdash.is_some(), expected == StatusCode::NO_CONTENT);
         }
     }
 

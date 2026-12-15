@@ -2228,6 +2228,7 @@ mod tests {
             },
             host_probes: None,
             fleet_data: Some(fleet_data),
+            board_links: Default::default(),
             public_base_path: PublicBasePath::root(),
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
