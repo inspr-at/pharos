@@ -32,10 +32,11 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # which already ships the fixed apt 2.6.2 (CVE-2026-109518), so no vulnerable apt
 # runs here. Packages the base still ships unfixed (util-linux, glibc, PAM, zstd,
 # zlib) are upgraded from the same immutable snapshot, which keeps the result
-# reproducible. release.yml's candidate scan refuses fixed HIGH/CRITICAL findings,
-# so an image built from replayed older metadata would not be published.
-# Keep the explicit PCRE2 pin aligned with the refreshed snapshot. libexpat1 stays pinned as an explicit
-# floor (CVE-2025-59375, CVE-2026-77214); since PHAROS-362 the upgrade step would also take it. HTTP transport
+# reproducible. HTTP with Check-Valid-Until: no does not stop a replay of older
+# signed metadata; release.yml's candidate scan refuses an image that carries
+# known fixed HIGH/CRITICAL findings, which limits but does not exclude that.
+# Keep the explicit PCRE2 pin aligned with the refreshed snapshot. libexpat1 is not in the base image;
+# the install below pins it to the fixed deb12u5 (CVE-2025-59375, CVE-2026-77214). HTTP transport
 # is safe here because apt verifies Debian's signed Release metadata and package
 # hashes.
 RUN printf '%s\n' \
