@@ -1293,6 +1293,7 @@ dependencies = [
 name = "pharos-core"
 version = "261031180823.0.0"
 dependencies = [
+ "icu_properties",
  "proptest",
  "serde",
  "serde_json",

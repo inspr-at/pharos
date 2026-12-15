@@ -57,8 +57,71 @@
     }
   };
 
+  function initHostDash() {
+    const picker = document.querySelector("[data-choose-host]");
+    if (picker) {
+      picker.hidden = false;
+      picker.addEventListener("change", () => window.location.assign(picker.value));
+      document.addEventListener("keydown", (event) => {
+        if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey ||
+            event.metaKey || event.shiftKey || event.target.isContentEditable ||
+            event.target.closest("input, textarea, select, [role=slider], [role=combobox]")) return;
+        const rel = event.key === "ArrowLeft" ? "prev" : event.key === "ArrowRight" ? "next" : null;
+        if (!rel) return;
+        event.preventDefault();
+        document.querySelector('.host-switch a[rel="' + rel + '"]')?.click();
+      });
+    }
+
+    const input = document.querySelector("[data-service-search]");
+    if (input) {
+      input.hidden = false;
+      input.addEventListener("input", () => {
+        const query = input.value.toLowerCase().trim();
+        for (const group of document.querySelectorAll(".service-group")) {
+          const heading = group.querySelector("h3").textContent.toLowerCase();
+          for (const row of group.querySelectorAll(".service-row")) {
+            row.hidden = !heading.includes(query) && !row.textContent.toLowerCase().includes(query);
+          }
+          group.hidden = !group.querySelector(".service-row:not([hidden])");
+        }
+        document.querySelector("[data-no-services]").hidden = Boolean(document.querySelector(".service-group:not([hidden])"));
+      });
+    }
+
+    // Derive the remaining lifetime from server time. Do not rely on the
+    // normal page refresh: it pauses while typing or when the tab is hidden.
+    const expiry = new Map();
+    for (const block of document.querySelectorAll("[data-service-ttl]")) {
+      const remaining = Number(block.dataset.serviceTtl);
+      if (remaining > 0) expiry.set(block, performance.timeOrigin + remaining * 1000);
+    }
+    const expire = () => {
+      for (const [block, deadline] of expiry) {
+        if (Date.now() < deadline) continue;
+        block.querySelector("[data-service-summary]").textContent = "Service report expired";
+        for (const light of block.querySelectorAll("[data-service-light]")) {
+          light.dataset.state = "unknown";
+          light.removeAttribute("title");
+        }
+        for (const state of block.querySelectorAll(".service-state")) state.textContent = "Unknown";
+        expiry.delete(block);
+      }
+    };
+    if (expiry.size) {
+      expire();
+      const timer = setInterval(() => {
+        expire();
+        if (!expiry.size) clearInterval(timer);
+      }, 1000);
+      window.addEventListener("pageshow", expire);
+      document.addEventListener("visibilitychange", expire);
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     showTheme();
+    initHostDash();
     for (const button of document.querySelectorAll("[data-set-theme]")) {
       button.addEventListener("click", () => {
         root.dataset.theme = button.dataset.setTheme;
@@ -101,6 +164,7 @@
 
     const busy = () =>
       document.activeElement?.matches("input, select") ||
+      document.querySelector("[data-service-search]")?.value ||
       document.querySelector("details[open]") ||
       side?.classList.contains("open");
     setInterval(() => {

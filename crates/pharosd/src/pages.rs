@@ -3,6 +3,8 @@
 //! Server-rendered and read-only: no control here changes a host. Everything from
 //! the file or a report is escaped on its way in.
 
+mod hostdash;
+
 use std::fmt::Write as _;
 
 use pharos_core::contact::{ContactSource, ContactState, ContactTone, HostContact};
@@ -26,6 +28,7 @@ use crate::icons::{icon, sprite, WAVE};
 const WATCH_CARDS: usize = 4;
 const HANDLED_PREVIEW: usize = 2;
 const FLEET_COLUMNS: &str = r#"<colgroup><col style="width:17%"><col style="width:11%"><col style="width:12%"><col style="width:19%"><col style="width:14%"><col style="width:27%"></colgroup>"#;
+const SERVICE_COLUMNS: &str = r#"<colgroup><col style="width:14%"><col style="width:22%"><col style="width:9%"><col style="width:10%"><col style="width:15%"><col style="width:12%"><col style="width:18%"></colgroup>"#;
 const FOUR_COLUMNS: &str = r#"<colgroup><col style="width:22%"><col style="width:22%"><col style="width:22%"><col style="width:34%"></colgroup>"#;
 
 fn e(value: &str) -> String {
@@ -776,6 +779,7 @@ fn fleet_row(
     selected: Option<usize>,
     query: &str,
     with_site: bool,
+    services: bool,
 ) -> String {
     let security_class = if row.security(view).critical() {
         "security critical"
@@ -790,10 +794,20 @@ fn fleet_row(
         format!(r#" class="{class}""#)
     };
     format!(
-        r#"<tr{class} data-host="{search}"{hidden}><th scope="row" class="host">{label}<span class="role">{role}</span></th><td>{os}</td><td>{kernel}</td><td class="contact"><span class="line {tone}">{contact_icon}{contact}</span><span class="sub">{source_icon}{source_text}</span></td><td>{address}</td><td class="{security_class}">{security}{note}</td></tr>"#,
+        r#"<tr{class} data-host="{search}"{hidden}><th scope="row" class="host">{label}<span class="role">{role}</span></th>{strip}<td>{os}</td><td>{kernel}</td><td class="contact"><span class="line {tone}">{contact_icon}{contact}</span><span class="sub">{source_icon}{source_text}</span></td><td>{address}</td><td class="{security_class}">{security}{note}</td></tr>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
         label = host_label(base, row),
+        strip = if services {
+            let strip = hostdash::strip(base, view, row);
+            if strip.is_empty() {
+                format!("<td>{}</td>", none_mark())
+            } else {
+                format!("<td>{strip}</td>")
+            }
+        } else {
+            String::new()
+        },
         role = role_text(view, row, with_site),
         os = os_html(view, row),
         kernel = kernel_html(row),
@@ -840,10 +854,11 @@ fn phone_item(
         "hsec"
     };
     format!(
-        r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div><span class="hmeta">{meta}</span><span class="hcontact {tone}">{contact_icon}{contact} · {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
+        r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="hcontact {tone}">{contact_icon}{contact} · {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
         label = host_label(base, row),
+        strip = hostdash::strip(base, view, row),
         meta = meta.join(" · "),
         tone = tone_class(row.contact.tone),
         contact_icon = icon(contact_icon(&row.contact), ""),
@@ -924,10 +939,16 @@ fn host_group(
         .place
         .map(|place| format!(r#"<span class="place">{}</span>"#, e(place)))
         .unwrap_or_default();
+    let services = group.rows.iter().any(|row| hostdash::configured(row));
+    let (columns, services_header) = if services {
+        (SERVICE_COLUMNS, r#"<th scope="col">Services</th>"#)
+    } else {
+        (FLEET_COLUMNS, "")
+    };
     let rows: String = group
         .rows
         .iter()
-        .map(|row| fleet_row(base, view, row, selected, query, group.with_site))
+        .map(|row| fleet_row(base, view, row, selected, query, group.with_site, services))
         .collect();
     let items: String = group
         .rows
@@ -936,7 +957,7 @@ fn host_group(
         .collect();
     let title = e(group.title);
     format!(
-        r#"<section class="card" data-host-group{hidden}><div class="card-head"><div class="site-title">{icon}<h2>{title}</h2><span class="count">{count}</span>{place}</div><span class="count">{right}</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="{title} hosts"><table class="fleet-table"><caption class="sr">{title} hosts and CVE status</caption>{FLEET_COLUMNS}<thead><tr><th scope="col" class="host">Host</th><th scope="col">OS</th><th scope="col">Kernel</th><th scope="col">Contact</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>{rows}</tbody></table></div><ul class="hlist">{items}</ul></section>"#,
+        r#"<section class="card" data-host-group{hidden}><div class="card-head"><div class="site-title">{icon}<h2>{title}</h2><span class="count">{count}</span>{place}</div><span class="count">{right}</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="{title} hosts"><table class="fleet-table"><caption class="sr">{title} hosts and CVE status</caption>{columns}<thead><tr><th scope="col" class="host">Host</th>{services_header}<th scope="col">OS</th><th scope="col">Kernel</th><th scope="col">Contact</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>{rows}</tbody></table></div><ul class="hlist">{items}</ul></section>"#,
         icon = icon(group.icon, ""),
         count = group.count_label,
         right = group.right,
@@ -1459,7 +1480,15 @@ pub(super) fn render_fleet(
         Arrange::Attention | Arrange::Name => {
             let mut rows: Vec<&HostRow> = view.rows.iter().collect();
             if query.arrange == Arrange::Attention {
-                rows.sort_by_key(|row| (row.attention_rank(view), row.name.clone()));
+                rows.sort_by_key(|row| {
+                    let rank = row.attention_rank(view);
+                    let rank = if hostdash::needs_attention(row, view.now) {
+                        rank.min(4)
+                    } else {
+                        rank
+                    };
+                    (rank, row.name.clone())
+                });
             } else {
                 rows.sort_by_key(|row| row.name.clone());
             }
@@ -2659,7 +2688,7 @@ pub(super) fn render_host(
     };
 
     let main = format!(
-        r#"{head}{notice}<section class="card" aria-label="About this host"><div class="hhead"><span class="badge">{badge}</span><span class="hkind">{kind}</span><div class="pills">{pills}</div></div><dl class="kv">{about}</dl></section><div class="two"><section class="card"><span class="lbl">Patch status</span><div class="big">{summary}</div><p>{patch}</p></section><section class="card"><span class="lbl">Availability</span><div class="big {tone}">{contact_icon}<span>{contact}</span></div><p>{availability}</p></section></div><p class="note">{info}Patch status and availability are separate. A sleeping host on a vulnerable version still shows as affected.</p><section class="card"><div class="card-head"><h2>Updates due</h2><span class="src">{updates_source}</span></div><div class="tiles">{tiles}</div></section><section class="card"><div class="card-head"><h2>Watched CVEs</h2><span class="count">{watched} on the watchlist</span></div>{cves}</section>"#,
+        r#"{head}{notice}{host_switch}{board}<section class="card" aria-label="About this host"><div class="hhead"><span class="badge">{badge}</span><span class="hkind">{kind}</span><div class="pills">{pills}</div></div><dl class="kv">{about}</dl></section><div class="two"><section class="card"><span class="lbl">Patch status</span><div class="big">{summary}</div><p>{patch}</p></section><section class="card"><span class="lbl">Availability</span><div class="big {tone}">{contact_icon}<span>{contact}</span></div><p>{availability}</p></section></div><p class="note">{info}Patch status and availability are separate. A sleeping host on a vulnerable version still shows as affected.</p><section class="card"><div class="card-head"><h2>Updates due</h2><span class="src">{updates_source}</span></div><div class="tiles">{tiles}</div></section><section class="card" id="watched"><div class="card-head"><h2>Watched CVEs</h2><span class="count">{watched} on the watchlist</span></div>{cves}</section>"#,
         head = header(
             base,
             Header {
@@ -2671,6 +2700,8 @@ pub(super) fn render_host(
             view.now
         ),
         notice = data_notice(view),
+        host_switch = hostdash::navigation(base, view, row),
+        board = hostdash::detail(view, row),
         badge = icon(kind_icon(row), ""),
         kind = kind_label(row),
         pills = pills.join(""),
@@ -2820,6 +2851,87 @@ mod tests {
 
     fn sentence(view: &FleetView, name: &str) -> String {
         patch_sentence(view, view.row(name).expect("row exists"))
+    }
+
+    #[test]
+    fn hostdash_age_contacts_mount_and_cve_states_are_independent() {
+        let base = PublicBasePath::parse("/pharos").unwrap();
+        let data = data(
+            serde_json::json!([kernel_cve("CVE-2000-0001", "6.18.56")]),
+            serde_json::json!([listed("ares", serde_json::json!({}))]),
+        );
+        let mut h = report("ares", "6.18.50", "6.18.56");
+        h.hostdash = Some(serde_json::from_value(serde_json::json!({
+          "schema":pharos_core::HOSTDASH_SCHEMA,"host":"ares","generated":NOW-299,
+          "services":[{"id":"svc-1234567890abcdef","group":"Web & Cache","name":"API","state":"running"}]
+        })).unwrap());
+        for (elapsed, interval, live) in [(0, 60, true), (1, 60, false), (0, 10, false)] {
+            h.heartbeat_interval_secs = Some(interval);
+            let mut view = view_of(
+                Some(data.clone()),
+                None,
+                vec![h.clone(), report("beta", "6.18.56", "6.18.56")],
+            );
+            view.now += elapsed;
+            let fleet = render_fleet(&base, None, &view, &FleetQuery::default());
+            let host = render_host(&base, None, &view, "ares").unwrap();
+            assert!(fleet.contains("/pharos/hosts/ares#services"));
+            assert!(host.contains("/pharos/hosts/beta"));
+            assert!(host.contains("Web &amp; Cache"));
+            assert!(host.contains("Watched CVEs · 1 open"));
+            assert!(host.contains("CVE-2000-0001"));
+            assert!(!host.contains("Open locally"));
+            for page in [fleet, host] {
+                assert_eq!(page.contains("data-state=\"running\""), live);
+                assert_eq!(page.contains("Service report expired"), !live);
+            }
+        }
+    }
+
+    #[test]
+    fn lost_board_stays_in_attention_after_expiry_and_missing_file_without_local_link() {
+        let store = crate::store::Store::new(None).unwrap();
+        let mut heartbeat = serde_json::json!({
+            "schema":pharos_core::HOST_REPORT_SCHEMA, "version":pharos_core::HOST_REPORT_VERSION,
+            "name":"ares","role":"server","heartbeat_interval_secs":60,"is_nix":true,
+            "freshness":{"applicable":true},
+            "hostdash":{"schema":pharos_core::HOSTDASH_SCHEMA,"host":"ares","generated":NOW-299,
+                "services":[{"id":"svc-1234567890abcdef","group":"Web","name":"API","state":"fault"}]}
+        });
+        // A fault, expiry in transit, a missing file on the next heartbeat, then opt-out.
+        for elapsed in 0..4 {
+            if elapsed == 2 {
+                heartbeat.as_object_mut().unwrap().remove("hostdash");
+                heartbeat["hostdash_unavailable"] = serde_json::json!(true);
+            } else if elapsed == 3 {
+                heartbeat
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("hostdash_unavailable");
+                heartbeat["schema"] = serde_json::json!(pharos_core::HOST_REPORT_V7_SCHEMA);
+                heartbeat["version"] = serde_json::json!(pharos_core::HOST_REPORT_V7_VERSION);
+            }
+            store
+                .record(
+                    serde_json::from_value(heartbeat.clone()).unwrap(),
+                    NOW + elapsed,
+                )
+                .unwrap();
+            let saved = store.get("ares").unwrap();
+            let mut view = view_of(None, None, vec![saved]);
+            view.now += elapsed;
+            let row = view.row("ares").unwrap();
+            assert!(row.board_link.is_none());
+            assert_eq!(hostdash::configured(row), elapsed < 3);
+            assert_eq!(hostdash::needs_attention(row, view.now), elapsed < 3);
+            let fleet = fleet_page(&view);
+            assert_eq!(
+                fleet.contains("No service report"),
+                matches!(elapsed, 1 | 2)
+            );
+            assert_eq!(fleet.contains("data-service-light"), elapsed == 0);
+            assert_eq!(fleet.contains(r#"data-state="fault""#), elapsed == 0);
+        }
     }
 
     #[test]

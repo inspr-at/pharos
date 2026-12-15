@@ -94,6 +94,7 @@ pub(crate) struct HostRow {
     pub(crate) section: Option<usize>,
     pub(crate) declared: Option<FleetHost>,
     pub(crate) report: Option<Host>,
+    pub(crate) board_link: Option<String>,
     pub(crate) contact: HostContact,
     pub(crate) updates: HostUpdates,
     pub(crate) cves: Vec<CveOnHost>,
@@ -556,6 +557,7 @@ fn host_row(
         })
         .unwrap_or_default();
     HostRow {
+        board_link: None,
         name,
         section,
         declared,

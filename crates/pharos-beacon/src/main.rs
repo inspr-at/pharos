@@ -5,6 +5,7 @@
 //! service; otherwise it reports once and exits.
 //!
 //! Env: PHAROS_URL (required pharosd base),
+//!      PHAROS_HOSTDASH_FILE (optional host service snapshot),
 //!      PHAROS_INTERVAL (secs; loop if set), NIXCFG_DIR (flake checkout;
 //!      auto-detected otherwise), PHAROS_HOSTNAME / PHAROS_ROLE (overrides),
 //!      PHAROS_NIX_DEPLOYMENT_EVIDENCE_FILE (active-generation evidence),
@@ -16,6 +17,8 @@
 //!      PHAROS_TOKEN / PHAROS_TOKEN_FILE (per-host bearer token from /register),
 //!      PHAROS_BACKUP_MODE (auto/off/restic/status-file/command),
 //!      PHAROS_SERVICE_OBSERVATION_MODE (auto/off/compose; fixed local probe).
+
+mod hostdash;
 
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -3647,6 +3650,7 @@ fn main() {
         eprintln!("pharos-beacon: {error}");
         std::process::exit(2);
     });
+    let hostdash_path = env_value("PHAROS_HOSTDASH_FILE").map(PathBuf::from);
     let preferences_path = env_value("PHAROS_PREFERENCES_FILE").map(std::path::PathBuf::from);
     let mut preferences = HostPreferences::default();
     let mut preferences_error_reported = false;
@@ -3746,7 +3750,7 @@ fn main() {
         let location = collect_location(observed_at);
         let backup_observations = collect_backup_observations(observed_at);
         let deployed_artifact = collect_measured_deployed_artifact(observed_at);
-        let report = HostReport {
+        let mut report = HostReport {
             schema: HOST_REPORT_SCHEMA.to_string(),
             version: HOST_REPORT_VERSION,
             name: host.clone(),
@@ -3756,12 +3760,15 @@ fn main() {
             freshness,
             kernel: Some(kernel),
             service_observations,
+            hostdash: None,
+            hostdash_unavailable: false,
             backup_observations,
             inbound_rtt_ms: last_report_rtt_ms,
             location,
             preferences: preferences.clone(),
             deployed_artifact,
         };
+        hostdash::attach(&mut report, hostdash_path.as_deref(), now_unix());
         if report.validate_contract().is_err() {
             let failure = ReportFailure::local_contract();
             publish_report_failure(&health_path, generation.as_ref(), last_success_at, failure);
@@ -3870,7 +3877,7 @@ mod tests {
             .to_string()
     }
 
-    fn kernel_fixture(label: &str) -> PathBuf {
+    pub(super) fn kernel_fixture(label: &str) -> PathBuf {
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after epoch")

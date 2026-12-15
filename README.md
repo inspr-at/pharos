@@ -199,6 +199,40 @@ commits behind, running versus current kernel, Compose service state, optional
 backup observations and report round-trip timing. Unknown fields fail
 validation, and a missing observation stays unknown.
 
+### Optional HostDash service lights
+
+Upgrade the server before enabling a sender. It still accepts reports v4–v7.
+A configured beacon sends a v8 report with a service snapshot or, when the
+file is missing, invalid, expired or over budget, `hostdash_unavailable: true`.
+Fleet keeps missing reports in **Needs attention** even without a local link.
+An unconfigured beacon sends an ordinary v7 heartbeat. If even the availability
+flag exceeds the total report budget the beacon preserves that v7 heartbeat.
+
+Set `PHAROS_HOSTDASH_FILE` on the beacon to an absolute path in a trusted,
+read-only directory. Use a regular file of at most 64 KiB. On Unix the file
+must have one link, cannot be a symlink and cannot be writable by group or
+others. Replace it atomically, retaining the original observation time.
+
+The `inspr.hostdash.services.v1` document has a matching `host`, integer
+`generated` Unix seconds and 1–128 ordered `services`. Each service supplies
+a unique `id` (`svc-` plus 16 lowercase hex digits), display `group`, `name`
+and `state` (`running`, `ok`, `stopped`, `fault`, `muted` or `unknown`). A
+successful last run is distinct from a running process. Only host observations
+belong here. Exclude URLs, raw checks, browser reachability and credentials.
+
+Fleet shows service lights beside the existing watchlist results. Select a
+host or its lights to see the grouped services. Use the host picker or left
+and right arrows to switch hosts. Service evidence expires after five minutes
+or when the heartbeat loses contact, whichever comes first. Failed, stopped,
+unknown or expired services count toward **Needs attention**. Watched CVEs
+come from the existing fleet data feed, independently of service health.
+
+For optional **Open locally** links configure `PHAROS_HOSTDASH_LINKS` on the
+server with a JSON map such as `{"node-a":"https://board.example.test/"}`.
+Values must be canonical HTTP(S) origins. The browser only visits a local
+board when the operator follows its link. Disable senders before downgrading
+the server and restore a compatible store backup if needed.
+
 ## Beaconless probes
 
 Hosts without a beacon can still report reachability. `PHAROS_HOST_PROBES_PATH`

@@ -57,6 +57,20 @@ impl Store {
             if host.name.trim().is_empty() {
                 return Err(StoreError::InvalidState("host name is empty"));
             }
+            if host.hostdash_unavailable
+                && (host.report_version <= pharos_core::HOST_REPORT_V7_VERSION
+                    || host.hostdash.is_some())
+            {
+                return Err(StoreError::InvalidState("invalid HostDash availability"));
+            }
+            if let Some(board) = &host.hostdash {
+                if host.report_version <= pharos_core::HOST_REPORT_V7_VERSION
+                    || board.validate_for(&host.name).is_err()
+                    || !host.last_seen.is_some_and(|seen| board.is_fresh(seen))
+                {
+                    return Err(StoreError::InvalidState("invalid HostDash snapshot"));
+                }
+            }
             if host.heartbeat_log.is_empty() {
                 if let Some(last_seen) = host.last_seen {
                     host.heartbeat_log.push(last_seen);
@@ -121,6 +135,8 @@ impl Store {
                     ..Default::default()
                 }),
             kernel: existing.and_then(|h| h.kernel.clone()),
+            hostdash_unavailable: existing.is_some_and(|h| h.hostdash_unavailable),
+            hostdash: existing.and_then(|h| h.hostdash.clone()),
             service_observations: existing
                 .map(|h| h.service_observations.clone())
                 .unwrap_or_default(),
@@ -227,6 +243,11 @@ impl Store {
                 freshness: report.freshness,
                 kernel: report.kernel,
                 service_observations: report.service_observations,
+                // On arrival, the server clock is authoritative. Never let an
+                // invalid future snapshot turn green as its timestamp approaches.
+                hostdash_unavailable: report.hostdash_unavailable
+                    || report.hostdash.as_ref().is_some_and(|b| !b.is_fresh(now)),
+                hostdash: report.hostdash.filter(|board| board.is_fresh(now)),
                 backup_observations: report.backup_observations,
                 preferences: report.preferences,
                 requested_preferences,
@@ -357,8 +378,56 @@ mod tests {
             inbound_rtt_ms: None,
             location: None,
             preferences: Default::default(),
+            hostdash: None,
+            hostdash_unavailable: false,
             deployed_artifact: None,
         }
+    }
+
+    #[test]
+    fn hostdash_survives_reload_but_is_never_refreshed_by_heartbeats() {
+        let directory = temporary_directory("hostdash");
+        let path = directory.join("hosts.json");
+        let store = Store::new(Some(path.clone())).unwrap();
+        let mut report = basic_report("athena");
+        let snapshot: pharos_core::HostdashSnapshot = serde_json::from_value(serde_json::json!({
+            "schema":pharos_core::HOSTDASH_SCHEMA,"host":"athena","generated":1000,
+            "services":[{"id":"svc-0123456789abcdef","group":"Web","name":"API","state":"running"}]
+        }))
+        .unwrap();
+        report.hostdash = Some(snapshot.clone());
+        store.record(report.clone(), 1000).unwrap();
+        store.record(report.clone(), 1299).unwrap();
+        store
+            .register(registration("athena"), "hash".into())
+            .unwrap();
+        drop(store);
+        let store = Store::new(Some(path)).unwrap();
+        assert_eq!(
+            store.get("athena").unwrap().hostdash,
+            Some(snapshot.clone())
+        );
+        report.hostdash.as_mut().unwrap().host = "node-b".into();
+        assert!(matches!(
+            store.record(report.clone(), 1300),
+            Err(StoreError::InvalidContract)
+        ));
+        assert_eq!(store.get("athena").unwrap().last_seen, Some(1299));
+        report.hostdash = Some(snapshot);
+        for at in [1300, 879] {
+            store.record(report.clone(), at).unwrap();
+            let saved = store.get("athena").unwrap();
+            assert!(saved.hostdash.is_none());
+            assert!(saved.hostdash_unavailable);
+            assert_eq!(saved.last_seen, Some(at));
+        }
+        store.record(report.clone(), 1100).unwrap();
+        report.hostdash = None;
+        report.schema = pharos_core::HOST_REPORT_V7_SCHEMA.into();
+        report.version = pharos_core::HOST_REPORT_V7_VERSION;
+        store.record(report, 1101).unwrap();
+        assert!(store.get("athena").unwrap().hostdash.is_none());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -757,6 +826,8 @@ mod tests {
                         inbound_rtt_ms: None,
                         location: None,
                         preferences: Default::default(),
+                        hostdash: None,
+                        hostdash_unavailable: false,
                         deployed_artifact: None,
                     },
                     now,
@@ -834,6 +905,8 @@ mod tests {
                     inbound_rtt_ms: Some(37),
                     location: None,
                     preferences: Default::default(),
+                    hostdash: None,
+                    hostdash_unavailable: false,
                     deployed_artifact: None,
                 },
                 120,
@@ -894,6 +967,8 @@ mod tests {
                     inbound_rtt_ms: None,
                     location: None,
                     preferences: Default::default(),
+                    hostdash: None,
+                    hostdash_unavailable: false,
                     deployed_artifact: None,
                 },
                 150,

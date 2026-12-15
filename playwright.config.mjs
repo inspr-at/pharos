@@ -53,6 +53,7 @@ export default defineConfig({
     // Every state, from fixtures.mjs.
     server(port, {
       PHAROS_DB: path.join(runDir, "hosts.json"),
+      PHAROS_HOSTDASH_LINKS: JSON.stringify({ demeter: "https://demeter.example.test/" }),
       PHAROS_FLEET_DATA_FILE: path.join(runDir, "fleet.json"),
       PHAROS_HOST_PROBES_PATH: path.join(runDir, "host-probes.json"),
       PHAROS_OPERATOR_TOKEN_HASH_FILE: path.join(runDir, "operator-token.sha256"),
