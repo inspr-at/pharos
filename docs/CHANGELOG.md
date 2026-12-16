@@ -2,6 +2,7 @@
 
 ## 261216105534.0.0 - 2026-12-16
 
+- Release image: Debian snapshot 20261216T060000Z, for `login` and `passwd` 1:4.13.1+dfsg1-0+deb12u1 (CVE-2026-150246, HIGH), which the image scan reported on the first build of this release (PHAROS-358).
 - Rotate a beacon token without a gap: an operator stages the SHA-256 of a host's next token in a root-owned file named by `PHAROS_BEACON_TOKEN_ROTATION_FILE`. Reports accept the current and the staged token until the first report with the staged one makes it the host's only token, after which the old token answers 401. The file holds hashes only; a missing file stages nothing, an unsafe or malformed one stages nothing for any host, and staging never adds a host (PHAROS-358).
 
 ## 261215190914.0.0 - 2026-12-15

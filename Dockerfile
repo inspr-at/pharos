@@ -12,7 +12,7 @@ RUN GIT_COMMIT="${GIT_COMMIT}" cargo build --release --locked -p pharosd -p phar
     && strip target/release/pharosd target/release/pharos-beacon target/release/pharos
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-ARG DEBIAN_SNAPSHOT=20261215T120000Z
+ARG DEBIAN_SNAPSHOT=20261216T060000Z
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # git: the beacon shells out to it for commits-behind (rev-list HEAD..@{u}).
 # restic: optional PHAROS_BACKUP_MODE=restic collector; no credentials are
@@ -35,6 +35,8 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # reproducible. HTTP with Check-Valid-Until: no does not stop a replay of older
 # signed metadata; release.yml's candidate scan refuses an image that carries
 # known fixed HIGH/CRITICAL findings, which limits but does not exclude that.
+# PHAROS-358 release: snapshot 20261216T060000Z carries shadow 1:4.13.1+dfsg1-0+deb12u1
+# (login, passwd; CVE-2026-150246, HIGH), first seen in debian-security 20261215T195315Z.
 # Keep the explicit PCRE2 pin aligned with the refreshed snapshot. libexpat1 is not in the base image;
 # the install below pins it to the fixed deb12u5 (CVE-2025-59375, CVE-2026-77214). HTTP transport
 # is safe here because apt verifies Debian's signed Release metadata and package
