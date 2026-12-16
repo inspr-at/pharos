@@ -1,5 +1,9 @@
 # Pharos Changelog
 
+## Unreleased
+
+- Rotate a beacon token without a gap: an operator stages the SHA-256 of a host's next token in a root-owned file named by `PHAROS_BEACON_TOKEN_ROTATION_FILE`. Reports accept the current and the staged token until the first report with the staged one makes it the host's only token, after which the old token answers 401. The file holds hashes only; a missing file stages nothing, an unsafe or malformed one stages nothing for any host, and staging never adds a host (PHAROS-358).
+
 ## 261215190914.0.0 - 2026-12-15
 
 - Release image: base `debian:bookworm-slim` of 2026-11-24 and Debian snapshot 20261215T120000Z, with packages already in the base image upgraded from it. This fixes 18 HIGH findings in `apt`, `util-linux`, `glibc`, PAM, `zstd` and `zlib` (among them CVE-2026-109518, CVE-2026-53613, CVE-2026-136270, CVE-2025-6020, CVE-2026-124851 and CVE-2026-85091) that the image scan reported on this release (PHAROS-362).
