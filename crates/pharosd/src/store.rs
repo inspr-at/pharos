@@ -198,10 +198,19 @@ impl Store {
 
     /// Upsert from a beacon report. `now` is the **server** receive time — the
     /// agent never asserts its own liveness (PHAROS-9).
-    pub(crate) fn record(
+    #[cfg(test)]
+    pub(crate) fn record(&self, report: HostReport, now: UnixSeconds) -> Result<(), StoreError> {
+        self.record_with_token(report, now, None)
+    }
+
+    /// [`Self::record`], and when `promoted_token_hash` is set, make it the
+    /// host's only token hash in the same durable write (PHAROS-358). Only a
+    /// host that already holds a token hash can be promoted.
+    pub(crate) fn record_with_token(
         &self,
         mut report: HostReport,
         now: UnixSeconds,
+        promoted_token_hash: Option<String>,
     ) -> Result<(), StoreError> {
         report
             .validate_contract()
@@ -211,7 +220,13 @@ impl Store {
         }
         let mut map = self.hosts.write().expect("store lock");
         let existing = map.get(&report.name);
-        let token_hash = existing.and_then(|h| h.token_hash.clone());
+        let current_token_hash = existing.and_then(|h| h.token_hash.clone());
+        if promoted_token_hash.is_some() && current_token_hash.is_none() {
+            return Err(StoreError::InvalidState(
+                "a token rotation needs a host with a stored token",
+            ));
+        }
+        let token_hash = promoted_token_hash.or(current_token_hash);
         let mut heartbeat_log = existing
             .map(|h| h.heartbeat_log.clone())
             .unwrap_or_default();
@@ -311,6 +326,22 @@ mod tests {
         HOST_REPORT_SCHEMA, HOST_REPORT_VERSION,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn a_token_promotion_needs_a_host_with_a_stored_token() {
+        let store = Store::new(None).unwrap();
+        assert!(matches!(
+            store.record_with_token(basic_report("ares"), 100, Some("a".repeat(64))),
+            Err(StoreError::InvalidState(_))
+        ));
+        assert!(store.get("ares").is_none());
+        store.record(basic_report("ares"), 100).unwrap();
+        assert!(matches!(
+            store.record_with_token(basic_report("ares"), 101, Some("a".repeat(64))),
+            Err(StoreError::InvalidState(_))
+        ));
+        assert!(store.token_hash_for("ares").is_none());
+    }
 
     fn backup_observation(state: BackupPostureState) -> BackupObservation {
         BackupObservation {

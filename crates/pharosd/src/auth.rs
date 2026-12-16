@@ -2225,6 +2225,7 @@ mod tests {
             auth: auth.clone(),
             beacon_auth: crate::BeaconAuth {
                 registration_token: None,
+                rotation_file: None,
             },
             host_probes: None,
             fleet_data: Some(fleet_data),

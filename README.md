@@ -115,6 +115,7 @@ routes answer both there and at the origin root.
 | `PHAROS_REGISTRATION_TOKEN_FILE`                               | Bootstrap token for `POST /register`; read only when registration is on         |
 | `PHAROS_REQUIRE_BEACON_TOKEN`                                  | Optional; tokens are always required, and `false` refuses startup               |
 | `PHAROS_BEACON_TOKEN_MODE`                                     | Optional; only `local` is valid, and anything else refuses startup              |
+| `PHAROS_BEACON_TOKEN_ROTATION_FILE`                            | Optional absolute path of staged beacon token hashes for a rotation without a gap (see RUNBOOK.md); mount its directory read-only |
 | `PHAROS_HOST_PROBES_PATH`                                      | Optional `inspr.pharos.host-probes.v1` registry; requires `PHAROS_DB`           |
 
 Startup fails closed: partial OIDC settings, open mode on a non-loopback address
