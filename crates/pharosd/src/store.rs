@@ -32,6 +32,14 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+impl StoreError {
+    /// The new store file is visible, but its durability is unconfirmed. The
+    /// in-memory map already matches that file.
+    pub(crate) fn final_file_replaced(&self) -> bool {
+        store_error_replaced_final_file(self)
+    }
+}
+
 impl From<DurableFileError> for StoreError {
     fn from(error: DurableFileError) -> Self {
         Self::Persistence(error)
@@ -42,6 +50,9 @@ pub(crate) struct Store {
     /// `None` = in-memory only (ephemeral). `Some(path)` = persist to JSON.
     path: Option<PathBuf>,
     hosts: RwLock<BTreeMap<String, Host>>,
+    /// Test only: report an unconfirmed directory sync after each write.
+    #[cfg(test)]
+    unconfirmed_sync_for_test: bool,
 }
 
 impl Store {
@@ -84,6 +95,8 @@ impl Store {
         Ok(Self {
             path,
             hosts: RwLock::new(hosts),
+            #[cfg(test)]
+            unconfirmed_sync_for_test: false,
         })
     }
 
@@ -175,7 +188,17 @@ impl Store {
                     .map(|host| (host.name.clone(), host))
                     .collect(),
             ),
+            unconfirmed_sync_for_test: false,
         }
+    }
+
+    /// A durable store whose writes land but report an unconfirmed directory
+    /// sync, as when the final rename succeeds and the parent sync fails.
+    #[cfg(test)]
+    pub(crate) fn with_unconfirmed_sync_for_test(path: PathBuf, hosts: Vec<Host>) -> Self {
+        let mut store = Self::with_failing_path_for_test(path, hosts);
+        store.unconfirmed_sync_for_test = true;
+        store
     }
 
     #[cfg(test)]
@@ -290,7 +313,16 @@ impl Store {
             return Ok(());
         };
         let snapshot: Vec<_> = hosts.values().cloned().collect();
-        atomic_write_json(path, &snapshot).map_err(StoreError::from)
+        atomic_write_json(path, &snapshot).map_err(StoreError::from)?;
+        #[cfg(test)]
+        if self.unconfirmed_sync_for_test {
+            return Err(StoreError::Persistence(
+                crate::durable_file::DurableFileError::SyncDirectory(std::io::Error::other(
+                    "test: parent directory sync unconfirmed",
+                )),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -510,6 +542,7 @@ mod tests {
         let store = Store {
             path: Some(failing_path.clone()),
             hosts: RwLock::new(BTreeMap::new()),
+            unconfirmed_sync_for_test: false,
         };
         assert!(store
             .register(registration("new-host"), "hash".into())

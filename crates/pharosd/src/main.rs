@@ -363,6 +363,11 @@ async fn report(
         .store
         .record_with_token(rep, now_unix(), promoted_token_hash)
     {
+        if promoting && error.final_file_replaced() {
+            // The store file and memory already hold the new token hash; only
+            // the directory sync is unconfirmed. The previous token is refused.
+            tracing::warn!(host = %host_name, "beacon token rotation promoted, but the store write is not confirmed durable");
+        }
         tracing::error!(host = %host_name, error = %error, "report could not be durably recorded");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
@@ -1476,6 +1481,41 @@ mod tests {
         assert_eq!(
             report_status(&state, "ares", "next-token").await,
             StatusCode::NO_CONTENT
+        );
+        std::fs::remove_dir_all(directory).expect("rotation directory removed");
+    }
+
+    #[tokio::test]
+    async fn a_promotion_whose_store_write_is_unconfirmed_answers_503_and_keeps_the_new_hash() {
+        let (mut state, directory) =
+            staged_rotation_state(json!({ "ares": token_hash("next-token") }));
+        let store_path = directory.join("pharos.json");
+        state.store = Arc::new(Store::new(Some(store_path.clone())).expect("durable store starts"));
+        register_test_token(&state, "ares", "old-token");
+        let hosts = state.store.list();
+        state.store = Arc::new(Store::with_unconfirmed_sync_for_test(
+            store_path.clone(),
+            hosts,
+        ));
+
+        // The rename landed, so memory and the visible file both hold the new
+        // hash; the beacon still sees 503 and retries.
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            state.store.token_hash_for("ares"),
+            Some(token_hash("next-token"))
+        );
+        let reloaded = Store::new(Some(store_path)).expect("visible store file loads");
+        assert_eq!(
+            reloaded.token_hash_for("ares"),
+            Some(token_hash("next-token"))
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::UNAUTHORIZED
         );
         std::fs::remove_dir_all(directory).expect("rotation directory removed");
     }
