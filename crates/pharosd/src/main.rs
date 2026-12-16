@@ -4,6 +4,7 @@
 //! its data sit behind login. Hosts live in one JSON store (`PHAROS_DB`).
 
 mod auth;
+mod beacon_rotation;
 #[cfg(test)]
 #[path = "../build_support.rs"]
 mod build_support;
@@ -76,11 +77,15 @@ impl FromRef<AppState> for AuthState {
 struct BeaconAuth {
     /// Set only while an operator has registration switched on.
     registration_token: Option<String>,
+    /// Where an operator stages the next token hash of a host (PHAROS-358).
+    rotation_file: Option<PathBuf>,
 }
 
 impl BeaconAuth {
     fn from_env() -> Result<Self, String> {
-        Self::validated(
+        let rotation_file =
+            rotation_file_setting(env_nonempty(beacon_rotation::ROTATION_FILE_ENV))?;
+        let mut beacon_auth = Self::validated(
             env_nonempty("PHAROS_BEACON_TOKEN_MODE").as_deref(),
             env_bool("PHAROS_REQUIRE_BEACON_TOKEN")?,
             env_bool("PHAROS_ALLOW_LOCAL_REGISTER")?.unwrap_or(false),
@@ -89,7 +94,28 @@ impl BeaconAuth {
                 pharos_core::secret_input::optional_secret("PHAROS_REGISTRATION_TOKEN")
                     .map_err(|error| error.to_string())
             },
-        )
+        )?;
+        beacon_auth.rotation_file = rotation_file;
+        Ok(beacon_auth)
+    }
+
+    /// True when `presented_hash` is the token hash staged for a host that
+    /// already holds a stored token. Rotation never enrols a host.
+    fn staged_token_matches(&self, store: &Store, host: &str, presented_hash: &str) -> bool {
+        let Some(path) = self.rotation_file.as_deref() else {
+            return false;
+        };
+        if store.token_hash_for(host).is_none() {
+            return false;
+        }
+        match beacon_rotation::staged_hash(path, host) {
+            Ok(Some(staged)) => constant_time_eq(&staged, presented_hash),
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(error = %error, "beacon token rotation file ignored");
+                false
+            }
+        }
     }
 
     fn validated(
@@ -117,6 +143,7 @@ impl BeaconAuth {
         if !allow_register {
             return Ok(Self {
                 registration_token: None,
+                rotation_file: None,
             });
         }
         let registration_token = registration_token_file()?.ok_or_else(|| {
@@ -124,6 +151,7 @@ impl BeaconAuth {
         })?;
         Ok(Self {
             registration_token: Some(registration_token),
+            rotation_file: None,
         })
     }
 
@@ -136,6 +164,21 @@ impl BeaconAuth {
             _ => RegistrationAuth::Denied,
         }
     }
+}
+
+/// The rotation file must be named by an absolute path, if at all.
+fn rotation_file_setting(value: Option<String>) -> Result<Option<PathBuf>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        return Err(format!(
+            "{} must be an absolute path",
+            beacon_rotation::ROTATION_FILE_ENV
+        ));
+    }
+    Ok(Some(path))
 }
 
 enum RegistrationAuth {
@@ -301,15 +344,35 @@ async fn report(
         tracing::warn!(host = %rep.name, "report rejected: missing bearer token");
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    if !local_token_matches(&state.store, &rep.name, &token_hash(token)) {
+    let presented_hash = token_hash(token);
+    let promoted_token_hash = if local_token_matches(&state.store, &rep.name, &presented_hash) {
+        None
+    } else if state
+        .beacon_auth
+        .staged_token_matches(&state.store, &rep.name, &presented_hash)
+    {
+        Some(presented_hash)
+    } else {
         tracing::warn!(host = %rep.name, "report rejected: invalid bearer token");
         return StatusCode::UNAUTHORIZED.into_response();
-    }
+    };
     tracing::info!(host = %rep.name, "report received");
     let host_name = rep.name.clone();
-    if let Err(error) = state.store.record(rep, now_unix()) {
+    let promoting = promoted_token_hash.is_some();
+    if let Err(error) = state
+        .store
+        .record_with_token(rep, now_unix(), promoted_token_hash)
+    {
+        if promoting && error.final_file_replaced() {
+            // The store file and memory already hold the new token hash; only
+            // the directory sync is unconfirmed. The previous token is refused.
+            tracing::warn!(host = %host_name, "beacon token rotation promoted, but the store write is not confirmed durable");
+        }
         tracing::error!(host = %host_name, error = %error, "report could not be durably recorded");
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if promoting {
+        tracing::info!(host = %host_name, "beacon token rotation promoted; the previous token is refused from now on");
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -683,6 +746,7 @@ mod tests {
     fn report_test_state() -> AppState {
         report_test_state_with_auth(BeaconAuth {
             registration_token: None,
+            rotation_file: None,
         })
     }
 
@@ -1137,6 +1201,7 @@ mod tests {
     async fn registering_again_rotates_the_token_and_keeps_report_history() {
         let state = report_test_state_with_auth(BeaconAuth {
             registration_token: Some("bootstrap-fixture".to_string()),
+            rotation_file: None,
         });
         register_test_token(&state, "ares", "old-token");
         report(
@@ -1175,6 +1240,296 @@ mod tests {
         assert_eq!(new.status(), StatusCode::NO_CONTENT);
     }
 
+    fn staged_rotation_state(pending: serde_json::Value) -> (AppState, PathBuf) {
+        let directory = temp_path("beacon-rotation");
+        std::fs::create_dir_all(&directory).expect("rotation directory created");
+        let file = directory.join("pending.json");
+        write_rotation_file(&file, pending);
+        let state = report_test_state_with_auth(BeaconAuth {
+            registration_token: None,
+            rotation_file: Some(file),
+        });
+        (state, directory)
+    }
+
+    fn write_rotation_file(file: &std::path::Path, pending: serde_json::Value) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(
+            file,
+            json!({ "schema": beacon_rotation::ROTATION_SCHEMA, "pending": pending }).to_string(),
+        )
+        .expect("rotation file written");
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644))
+            .expect("rotation file mode set");
+    }
+
+    async fn report_status(state: &AppState, host: &str, token: &str) -> StatusCode {
+        report(
+            State(state.clone()),
+            bearer_headers(token),
+            MachineBody(test_report(host)),
+        )
+        .await
+        .status()
+    }
+
+    #[tokio::test]
+    async fn a_staged_token_works_next_to_the_current_one_and_its_first_use_retires_the_old_one() {
+        let (state, directory) = staged_rotation_state(json!({ "ares": token_hash("next-token") }));
+        register_test_token(&state, "ares", "old-token");
+        register_test_token(&state, "hermes", "hermes-token");
+
+        // Staged: both tokens work, and the old one keeps working until the
+        // new one is used.
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            state.store.token_hash_for("ares"),
+            Some(token_hash("old-token"))
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::NO_CONTENT
+        );
+
+        // First use of the staged token promotes it in the store.
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            state.store.token_hash_for("ares"),
+            Some(token_hash("next-token"))
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::NO_CONTENT
+        );
+
+        // Removing the staged entry afterwards changes nothing.
+        write_rotation_file(&state.beacon_auth.rotation_file.clone().unwrap(), json!({}));
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Another host is untouched, and a staged token is bound to its host.
+        assert_eq!(
+            state.store.token_hash_for("hermes"),
+            Some(token_hash("hermes-token"))
+        );
+        assert_eq!(
+            report_status(&state, "hermes", "next-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        std::fs::remove_dir_all(directory).expect("rotation directory removed");
+    }
+
+    #[tokio::test]
+    async fn an_aborted_rotation_keeps_only_the_current_token() {
+        let (state, directory) = staged_rotation_state(json!({ "ares": token_hash("next-token") }));
+        register_test_token(&state, "ares", "old-token");
+        write_rotation_file(&state.beacon_auth.rotation_file.clone().unwrap(), json!({}));
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::NO_CONTENT
+        );
+        std::fs::remove_dir_all(&directory).expect("rotation directory removed");
+        // A missing file stages nothing either.
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::NO_CONTENT
+        );
+    }
+
+    #[tokio::test]
+    async fn a_staged_token_never_enrols_a_host() {
+        let (state, directory) = staged_rotation_state(json!({
+            "ares": token_hash("next-token"),
+            "hermes": token_hash("next-token"),
+        }));
+        state
+            .store
+            .record(test_report("ares"), 100)
+            .expect("host without a hash persists");
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(state.store.token_hash_for("ares").is_none());
+        assert_eq!(
+            report_status(&state, "hermes", "next-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert!(state.store.get("hermes").is_none());
+        std::fs::remove_dir_all(directory).expect("rotation directory removed");
+    }
+
+    #[tokio::test]
+    async fn an_unusable_rotation_file_stages_nothing_and_keeps_current_tokens() {
+        use std::os::unix::fs::PermissionsExt;
+        let (state, directory) = staged_rotation_state(json!({ "ares": token_hash("next-token") }));
+        register_test_token(&state, "ares", "old-token");
+        let file = state.beacon_auth.rotation_file.clone().unwrap();
+
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::NO_CONTENT
+        );
+
+        std::fs::write(
+            &file,
+            b"{\"schema\":\"inspr.pharos.beacon-token-rotation.v1\"",
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            state.store.token_hash_for("ares"),
+            Some(token_hash("old-token"))
+        );
+
+        // Without a configured file, nothing is staged at all.
+        let unconfigured = report_test_state();
+        register_test_token(&unconfigured, "ares", "old-token");
+        write_rotation_file(&file, json!({ "ares": token_hash("next-token") }));
+        assert_eq!(
+            report_status(&unconfigured, "ares", "next-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        std::fs::remove_dir_all(directory).expect("rotation directory removed");
+    }
+
+    #[tokio::test]
+    async fn a_promotion_is_durable_and_rolls_back_when_persistence_fails() {
+        let (mut state, directory) =
+            staged_rotation_state(json!({ "ares": token_hash("next-token") }));
+        let store_path = directory.join("pharos.json");
+        state.store = Arc::new(Store::new(Some(store_path.clone())).expect("durable store starts"));
+        register_test_token(&state, "ares", "old-token");
+
+        // Failed write: no promotion, the old token still works.
+        let hosts = state.store.list();
+        let blocked = directory.join("blocked.json");
+        std::fs::create_dir(&blocked).expect("rename-blocking destination created");
+        let durable = state.store.clone();
+        state.store = Arc::new(Store::with_failing_path_for_test(blocked, hosts));
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            state.store.token_hash_for("ares"),
+            Some(token_hash("old-token"))
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            state.store.token_hash_for("ares"),
+            Some(token_hash("old-token"))
+        );
+
+        // Working write: the promotion survives a restart, and the old token
+        // is refused after it.
+        state.store = durable;
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::NO_CONTENT
+        );
+        state.store = Arc::new(Store::new(Some(store_path)).expect("durable store reloads"));
+        write_rotation_file(&state.beacon_auth.rotation_file.clone().unwrap(), json!({}));
+        assert_eq!(
+            state.store.token_hash_for("ares"),
+            Some(token_hash("next-token"))
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::NO_CONTENT
+        );
+        std::fs::remove_dir_all(directory).expect("rotation directory removed");
+    }
+
+    #[tokio::test]
+    async fn a_promotion_whose_store_write_is_unconfirmed_answers_503_and_keeps_the_new_hash() {
+        let (mut state, directory) =
+            staged_rotation_state(json!({ "ares": token_hash("next-token") }));
+        let store_path = directory.join("pharos.json");
+        state.store = Arc::new(Store::new(Some(store_path.clone())).expect("durable store starts"));
+        register_test_token(&state, "ares", "old-token");
+        let hosts = state.store.list();
+        state.store = Arc::new(Store::with_unconfirmed_sync_for_test(
+            store_path.clone(),
+            hosts,
+        ));
+
+        // The rename landed, so memory and the visible file both hold the new
+        // hash; the beacon still sees 503 and retries.
+        assert_eq!(
+            report_status(&state, "ares", "next-token").await,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            state.store.token_hash_for("ares"),
+            Some(token_hash("next-token"))
+        );
+        let reloaded = Store::new(Some(store_path)).expect("visible store file loads");
+        assert_eq!(
+            reloaded.token_hash_for("ares"),
+            Some(token_hash("next-token"))
+        );
+        assert_eq!(
+            report_status(&state, "ares", "old-token").await,
+            StatusCode::UNAUTHORIZED
+        );
+        std::fs::remove_dir_all(directory).expect("rotation directory removed");
+    }
+
+    #[test]
+    fn the_rotation_file_setting_must_be_an_absolute_path() {
+        assert_eq!(rotation_file_setting(None), Ok(None));
+        assert!(rotation_file_setting(Some("relative/pending.json".to_string())).is_err());
+        assert_eq!(
+            rotation_file_setting(Some("/run/pharos-rotation/pending.json".to_string())),
+            Ok(Some(PathBuf::from("/run/pharos-rotation/pending.json")))
+        );
+    }
+
     #[tokio::test]
     async fn report_returns_unavailable_and_rolls_back_when_host_store_persistence_fails() {
         let path = temp_path("report-persistence-failure");
@@ -1203,6 +1558,7 @@ mod tests {
         let path = temp_path("registration-persistence-failure");
         let mut state = report_test_state_with_auth(BeaconAuth {
             registration_token: Some("bootstrap-fixture".to_string()),
+            rotation_file: None,
         });
         state.store = Arc::new(Store::new(Some(path.clone())).expect("durable store starts"));
         std::fs::create_dir(&path).expect("rename-blocking destination created");
@@ -1225,6 +1581,7 @@ mod tests {
     async fn credential_bearing_registration_response_is_never_cacheable() {
         let state = report_test_state_with_auth(BeaconAuth {
             registration_token: Some("bootstrap-fixture".to_string()),
+            rotation_file: None,
         });
         let response = register(
             State(state.clone()),
@@ -1268,6 +1625,7 @@ mod tests {
 
         let on = report_test_state_with_auth(BeaconAuth {
             registration_token: Some("bootstrap-fixture".to_string()),
+            rotation_file: None,
         });
         for headers in [bearer_headers("wrong-fixture"), HeaderMap::new()] {
             let response = register(
@@ -1503,6 +1861,7 @@ mod tests {
         std::fs::write(&path, fleet_data::CONTRACT).expect("file written");
         let mut state = report_test_state_with_auth(BeaconAuth {
             registration_token: Some("registration-fixture".to_string()),
+            rotation_file: None,
         });
         state.fleet_data = Some(FleetDataRuntime::for_test(path.clone()));
         register_test_token(&state, "ares", "valid-token");
@@ -1652,6 +2011,7 @@ mod tests {
     async fn the_operator_token_reads_data_and_changes_nothing() {
         let mut state = report_test_state_with_auth(BeaconAuth {
             registration_token: Some("bootstrap-fixture".to_string()),
+            rotation_file: None,
         });
         register_test_token(&state, "ares", "ares-beacon-token");
         state.auth = AuthState::for_test_operator_token("operator-read-token");

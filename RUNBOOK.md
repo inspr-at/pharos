@@ -5,11 +5,13 @@ the host name `new-host`; replace both with yours, and keep real values out of
 this repository.
 
 Every report needs a bearer token whose SHA-256 matches the host's `token_hash`
-in the store. `POST /register` is the one way to issue a token, and it stays
-switched off except during the actions below.
+in the store, or, during a staged rotation, the hash staged for that host in the
+rotation file. `POST /register` is the one way to issue a token to a new host, and
+it stays switched off except during the actions below.
 
-The store (`PHAROS_DB`, for example `/data/pharos.json`) is the only copy of the
-token hashes. Pharos writes it atomically, so a plain file copy is a consistent
+The store (`PHAROS_DB`, for example `/data/pharos.json`) is the only durable copy
+of the token hashes; a rotation file holds only staged hashes until their first
+use. Pharos writes it atomically, so a plain file copy is a consistent
 backup. It contains no raw tokens, but treat it as sensitive anyway.
 
 ## Switch registration on and off
@@ -73,9 +75,45 @@ Verify after login: the host appears at `/hosts.json` with `"liveness": "live"`.
 
 ## Rotate a token
 
-A host with no stored hash gets 401: Pharos only checks tokens against its store.
-A store from a server that checked tokens somewhere else has no hash for those
-hosts, so rotate each of them before relying on its reports.
+### Without a gap (staged rotation)
+
+Use this when a host must keep reporting during the rotation. Only token hashes
+reach the server; registration stays off.
+
+1. Set `PHAROS_BEACON_TOKEN_ROTATION_FILE` to an absolute path inside a directory
+   mounted read-only into the container, for example
+   `/run/pharos-beacon-rotation/pending.json`. pharosd reads the file only when a
+   report's token does not match the store, so a missing file costs nothing.
+2. On the host, generate the new token and its SHA-256 as 64 lowercase hex
+   digits. The hash is of the token bytes alone, with no `PHAROS_TOKEN=` and no
+   newline.
+3. On the server, stage the hash. The file must be a regular file owned by root
+   (or the pharosd user), not writable by group or others, at most 64 KiB:
+
+   ```json
+   {
+     "schema": "inspr.pharos.beacon-token-rotation.v1",
+     "pending": { "new-host": "<64 lowercase hex digits>" }
+   }
+   ```
+
+   Any invalid entry stages nothing for every host, and pharosd logs
+   `beacon token rotation file ignored`. Only a host that already holds a token
+   can be staged; staging never adds a host.
+4. Install the new token on the host and restart its beacon. Until then the old
+   token keeps working.
+5. The first report with the new token makes it the host's only token in the
+   store, in the same write as the report. pharosd logs
+   `beacon token rotation promoted` for that host, and the old token answers
+   `401` from then on. If that write fails, the report answers `503`: before the
+   final rename the old hash stays and the beacon retries; after it (only the
+   directory sync failed) pharosd logs `beacon token rotation promoted, but the
+   store write is not confirmed durable`, and the new hash is already in memory
+   and in the store file. Check the store after any `503`.
+6. Remove the host from `pending`. Removing an entry before step 5 aborts the
+   rotation; the old token stays the only valid one.
+
+### With registration
 
 Run the same `POST /register` with the existing host name.
 

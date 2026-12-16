@@ -32,6 +32,14 @@ impl std::fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+impl StoreError {
+    /// The new store file is visible, but its durability is unconfirmed. The
+    /// in-memory map already matches that file.
+    pub(crate) fn final_file_replaced(&self) -> bool {
+        store_error_replaced_final_file(self)
+    }
+}
+
 impl From<DurableFileError> for StoreError {
     fn from(error: DurableFileError) -> Self {
         Self::Persistence(error)
@@ -42,6 +50,9 @@ pub(crate) struct Store {
     /// `None` = in-memory only (ephemeral). `Some(path)` = persist to JSON.
     path: Option<PathBuf>,
     hosts: RwLock<BTreeMap<String, Host>>,
+    /// Test only: report an unconfirmed directory sync after each write.
+    #[cfg(test)]
+    unconfirmed_sync_for_test: bool,
 }
 
 impl Store {
@@ -84,6 +95,8 @@ impl Store {
         Ok(Self {
             path,
             hosts: RwLock::new(hosts),
+            #[cfg(test)]
+            unconfirmed_sync_for_test: false,
         })
     }
 
@@ -175,7 +188,17 @@ impl Store {
                     .map(|host| (host.name.clone(), host))
                     .collect(),
             ),
+            unconfirmed_sync_for_test: false,
         }
+    }
+
+    /// A durable store whose writes land but report an unconfirmed directory
+    /// sync, as when the final rename succeeds and the parent sync fails.
+    #[cfg(test)]
+    pub(crate) fn with_unconfirmed_sync_for_test(path: PathBuf, hosts: Vec<Host>) -> Self {
+        let mut store = Self::with_failing_path_for_test(path, hosts);
+        store.unconfirmed_sync_for_test = true;
+        store
     }
 
     #[cfg(test)]
@@ -198,10 +221,19 @@ impl Store {
 
     /// Upsert from a beacon report. `now` is the **server** receive time — the
     /// agent never asserts its own liveness (PHAROS-9).
-    pub(crate) fn record(
+    #[cfg(test)]
+    pub(crate) fn record(&self, report: HostReport, now: UnixSeconds) -> Result<(), StoreError> {
+        self.record_with_token(report, now, None)
+    }
+
+    /// [`Self::record`], and when `promoted_token_hash` is set, make it the
+    /// host's only token hash in the same durable write (PHAROS-358). Only a
+    /// host that already holds a token hash can be promoted.
+    pub(crate) fn record_with_token(
         &self,
         mut report: HostReport,
         now: UnixSeconds,
+        promoted_token_hash: Option<String>,
     ) -> Result<(), StoreError> {
         report
             .validate_contract()
@@ -211,7 +243,13 @@ impl Store {
         }
         let mut map = self.hosts.write().expect("store lock");
         let existing = map.get(&report.name);
-        let token_hash = existing.and_then(|h| h.token_hash.clone());
+        let current_token_hash = existing.and_then(|h| h.token_hash.clone());
+        if promoted_token_hash.is_some() && current_token_hash.is_none() {
+            return Err(StoreError::InvalidState(
+                "a token rotation needs a host with a stored token",
+            ));
+        }
+        let token_hash = promoted_token_hash.or(current_token_hash);
         let mut heartbeat_log = existing
             .map(|h| h.heartbeat_log.clone())
             .unwrap_or_default();
@@ -275,7 +313,16 @@ impl Store {
             return Ok(());
         };
         let snapshot: Vec<_> = hosts.values().cloned().collect();
-        atomic_write_json(path, &snapshot).map_err(StoreError::from)
+        atomic_write_json(path, &snapshot).map_err(StoreError::from)?;
+        #[cfg(test)]
+        if self.unconfirmed_sync_for_test {
+            return Err(StoreError::Persistence(
+                crate::durable_file::DurableFileError::SyncDirectory(std::io::Error::other(
+                    "test: parent directory sync unconfirmed",
+                )),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -311,6 +358,22 @@ mod tests {
         HOST_REPORT_SCHEMA, HOST_REPORT_VERSION,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn a_token_promotion_needs_a_host_with_a_stored_token() {
+        let store = Store::new(None).unwrap();
+        assert!(matches!(
+            store.record_with_token(basic_report("ares"), 100, Some("a".repeat(64))),
+            Err(StoreError::InvalidState(_))
+        ));
+        assert!(store.get("ares").is_none());
+        store.record(basic_report("ares"), 100).unwrap();
+        assert!(matches!(
+            store.record_with_token(basic_report("ares"), 101, Some("a".repeat(64))),
+            Err(StoreError::InvalidState(_))
+        ));
+        assert!(store.token_hash_for("ares").is_none());
+    }
 
     fn backup_observation(state: BackupPostureState) -> BackupObservation {
         BackupObservation {
@@ -479,6 +542,7 @@ mod tests {
         let store = Store {
             path: Some(failing_path.clone()),
             hosts: RwLock::new(BTreeMap::new()),
+            unconfirmed_sync_for_test: false,
         };
         assert!(store
             .register(registration("new-host"), "hash".into())
