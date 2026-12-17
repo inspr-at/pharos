@@ -856,12 +856,13 @@ fn phone_item(
         "hsec"
     };
     format!(
-        r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="haddress">{address}</span><span class="hcontact {tone}">{contact_icon}{contact} · {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
+        r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="haddress">{address}</span><span class="hcontact {tone}">{contact_icon}{contact}&nbsp;· {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
         label = host_label(base, row),
         strip = hostdash::strip(base, view, row),
-        meta = meta.join(" · "),
+        // Keep metadata separators with the preceding word across platform fonts.
+        meta = meta.join("&nbsp;· "),
         address = address_html(row),
         tone = tone_class(row.contact.tone),
         contact_icon = icon(contact_icon(&row.contact), ""),
