@@ -28,7 +28,7 @@ use crate::icons::{icon, sprite, WAVE};
 const WATCH_CARDS: usize = 4;
 const HANDLED_PREVIEW: usize = 2;
 const FLEET_COLUMNS: &str = r#"<colgroup><col style="width:17%"><col style="width:11%"><col style="width:12%"><col style="width:19%"><col style="width:14%"><col style="width:27%"></colgroup>"#;
-const SERVICE_COLUMNS: &str = r#"<colgroup><col style="width:13%"><col style="width:24%"><col style="width:9%"><col style="width:9%"><col style="width:15%"><col style="width:12%"><col style="width:18%"></colgroup>"#;
+const SERVICE_COLUMNS: &str = r#"<colgroup><col style="width:12%"><col style="width:28%"><col style="width:8%"><col style="width:8%"><col style="width:15%"><col style="width:11%"><col style="width:18%"></colgroup>"#;
 const FOUR_COLUMNS: &str = r#"<colgroup><col style="width:22%"><col style="width:22%"><col style="width:22%"><col style="width:34%"></colgroup>"#;
 
 fn e(value: &str) -> String {

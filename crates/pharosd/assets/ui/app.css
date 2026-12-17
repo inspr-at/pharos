@@ -388,29 +388,68 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   text-decoration:none; font:500 12px/16px var(--sans); white-space:normal;
 }
 .fl a.service-strip:hover { color:var(--link); }
-.service-strip:hover .service-summary { text-decoration:underline; }
-/* Keep groups intact. Only a group wider than the cell may wrap within
-   itself. Inline boxes let the browser balance rows without measuring JS.
-   The space between two groups has no glyph at this font size, so the gap
-   is exactly the word spacing in any font, and it folds away at a line end. */
+.service-strip:hover:not(:has(.group-mark:hover)) .service-summary { text-decoration:underline; }
+/* A shallow well holds the lamps, leaving the status text on the page.
+   Inline groups balance when a long bank needs the whole width. */
 .lights {
-  display:block; width:fit-content; max-width:100%;
-  font-size:0; line-height:0; word-spacing:7px; text-wrap:balance;
+  --pitch:2px; --lip:#fff; --bed:#edf4f7; --shade:#1b3c5420;
+  display:block; padding:6px 7px; border-radius:8px;
+  background:var(--bed);
+  box-shadow:inset 0 1px 3px var(--shade),inset 0 0 0 1px color-mix(in srgb,var(--shade) 45%,transparent),0 1px var(--lip);
+  font-size:0; line-height:0; word-spacing:8px; text-wrap:balance;
 }
+.fl[data-theme="dark"] .lights { --bed:#101d28; --shade:#0005; --lip:#ffffff18; }
 .light-group {
   display:inline-block; position:relative; max-width:100%; vertical-align:top;
   word-spacing:0; text-wrap:balance;
 }
-/* Section marks join the lights only where a strip has room for both, and
-   only to tell several groups apart. Narrower strips keep the room for lights. */
 .group-mark { color:var(--muted); }
 .lights .group-mark { display:none; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; }
+.lights .group-mark[data-active] { color:var(--link); cursor:help; }
+.section-tip {
+  position:fixed; z-index:20; width:max-content; max-width:min(20rem,100vw - 20px);
+  padding:6px 10px; border-radius:7px; color:var(--surface); background:var(--ink-strong);
+  box-shadow:0 3px 12px #04182730; font:600 13px/18px var(--sans); overflow-wrap:anywhere;
+}
+.section-tip::after {
+  content:""; position:absolute; left:var(--arrow); bottom:-4px; width:8px; height:8px;
+  transform:translateX(-50%) rotate(45deg); background:inherit;
+}
+.section-tip.below::after { top:-4px; }
+.section-tip span { margin-left:12px; font-size:11px; opacity:.82; white-space:nowrap; }
+@media (prefers-reduced-motion:no-preference) {
+  .section-tip { animation:tip-in .11s ease-out; }
+  @keyframes tip-in { from { opacity:.9; transform:translateY(1px); } }
+}
 @container strip (width >= 285px) {
-  .lights:not(:has(.light-group:only-child)) { word-spacing:5px; }
-  .lights:not(:has(.light-group:only-child)) .light-group:has(.group-mark) { padding-left:15px; }
-  .lights:not(:has(.light-group:only-child)) .group-mark {
-    display:block; position:absolute; left:0; top:.5px; width:12px; height:12px; stroke-width:2.4;
+  /* A shared grid across hosts. A bank of eight needs 100px at the
+     tighter pitch and 104px at full pitch. Longer banks get wider tracks. */
+  .lights:has(> :nth-child(2)) {
+    display:grid; grid-template-columns:repeat(auto-fit,minmax(var(--bank,104px),1fr));
+    gap:11px 5px;
   }
+  .lights:has(.service-light:nth-of-type(9)) { --bank:126px; }
+  .light-group:has(.service-light:nth-of-type(11)) { grid-column:1/-1; }
+  .lights:has(> :nth-child(3):last-child):not(:has(.service-light:nth-of-type(7))) {
+    grid-template-columns:repeat(3,1fr);
+  }
+  /* Four short banks can share one line. */
+  .lights:has(> :nth-child(4):last-child):not(:has(.service-light:nth-of-type(8))) {
+    display:flex; flex-wrap:wrap; justify-content:space-between;
+  }
+  .lights:has(> :nth-child(2)) .light-group:has(.group-mark) { padding-left:18px; flex:none; }
+  .lights:has(> :nth-child(2)) .group-mark {
+    display:block; position:absolute; left:-5px; top:-5.5px; width:23px; height:24px;
+    padding:5px 4px 5px 5px; stroke-width:2.2;
+  }
+}
+@container strip (285px <= width < 312px) {
+  .lights:has(> :nth-child(4):last-child) { --pitch:1.25px; }
+  .lights:has(> :nth-child(4):last-child) .light-group:has(.group-mark) { padding-left:16px; }
+  .lights:has(> :nth-child(4):last-child) .group-mark { width:21px; padding-right:2px; }
+}
+@container strip (324px <= width < 336px) {
+  .lights { --pitch:1.4px; --bank:100px; }
 }
 /* One shape per state, so no light is told by colour alone: lit and round is
    running, a square has failed, a bar is muted and an empty ring has no evidence. */
@@ -420,14 +459,18 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   background:radial-gradient(circle at 36% 30%,#ffffff75,transparent 56%),var(--bulb);
   box-shadow:inset 0 0 0 1px var(--rim);
 }
-.lights .service-light { width:9px; height:9px; margin:2px 2px 2px 0; vertical-align:top; }
-/* In the table the first row of lights sits on the line of the host's name. */
-.fleet-table .lights { margin-top:2px; }
-/* Compact the gutters in the narrow desktop table, keeping the bulbs at 9px. */
-@container hosts (950px <= width < 1220px) {
-  .fleet-table .lights { word-spacing:6px; }
-  .fleet-table .lights .service-light { margin-right:1.5px; }
+.lights .service-light {
+  width:9px; height:9px; margin:2px var(--pitch) 2px 0; vertical-align:top;
 }
+.lights .service-light:last-child { margin-right:0; }
+.lights .service-light:is([data-state="running"],[data-state="ok"],[data-state="fault"],[data-state="stopped"]) {
+  box-shadow:inset 0 0 0 1px var(--rim),0 0 5px color-mix(in srgb,var(--bulb) 32%,transparent);
+}
+@container strip (width < 285px) {
+  .lights { --pitch:1.5px; word-spacing:6px; }
+}
+/* Keep the first bank level with the host's name. */
+.fl .fleet-table tbody td:has(> .service-strip) { padding-top:9px; }
 .service-light:is([data-state="running"],[data-state="ok"],[data-mark="running"]) { --bulb:#1ea56c; }
 .service-light:is([data-state="stopped"],[data-state="fault"],[data-mark="fault"]) { --bulb:#e5423d; border-radius:2px; }
 .service-light:is([data-state="muted"],[data-mark="muted"]) { --bulb:#c98410; border-radius:0; clip-path:inset(27% 0 round 2px); }
@@ -439,7 +482,13 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 /* What the lights add up to: exceptions first, each with its light's shape,
    then the quiet totals. */
 .service-summary { display:block; }
-.service-strip .service-summary { margin-top:1px; }
+.service-strip .service-summary { margin-top:4px; }
+/* Keep an exception and its totals on one baseline whenever they fit.
+   Wrapped totals start at the left edge, as do quiet hosts. */
+.service-strip .service-summary:has(.service-alerts) {
+  display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; column-gap:10px;
+}
+.service-strip .service-alert:last-child { margin-right:0; }
 .service-alerts { display:block; color:var(--ink); font-weight:650; }
 .service-alert { margin-right:10px; }
 .service-tally { white-space:nowrap; }

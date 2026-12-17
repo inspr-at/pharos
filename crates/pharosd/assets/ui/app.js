@@ -57,7 +57,107 @@
     }
   };
 
+  // One overlay outside the scrolling table. The whole strip remains a single
+  // link in the tab order. Left and right explore its visible sections.
+  function initSectionTips() {
+    const strips = document.querySelectorAll("[data-service-strip]");
+    if (!strips.length) return;
+    const tip = document.createElement("div");
+    tip.className = "section-tip";
+    tip.id = "section-tip";
+    tip.setAttribute("role", "tooltip");
+    tip.setAttribute("aria-live", "polite");
+    tip.hidden = true;
+    document.body.append(tip);
+    let active;
+    let timer;
+    function close() {
+      clearTimeout(timer);
+      if (!active) return;
+      active.closest("a").removeAttribute("aria-describedby");
+      active.removeAttribute("data-active");
+      active = null;
+      tip.hidden = true;
+    }
+    function show(mark, hint = "") {
+      close();
+      active = mark;
+      mark.setAttribute("data-active", "");
+      tip.textContent = mark.parentElement.dataset.group || "Other";
+      if (hint) {
+        const counter = document.createElement("span");
+        counter.textContent = hint;
+        tip.append(counter);
+      }
+      tip.hidden = false;
+      const box = mark.getBoundingClientRect();
+      const center = box.left + box.width / 2;
+      const left = Math.max(10, Math.min(center - tip.offsetWidth / 2, root.clientWidth - tip.offsetWidth - 10));
+      const above = box.top - tip.offsetHeight - 5;
+      tip.classList.toggle("below", above < 8);
+      tip.style.left = left + "px";
+      tip.style.top = (above < 8 ? box.bottom + 5 : above) + "px";
+      tip.style.setProperty("--arrow", (center - left) + "px");
+      mark.closest("a").setAttribute("aria-describedby", tip.id);
+    }
+    const leave = () => {
+      clearTimeout(timer);
+      timer = setTimeout(close, 180);
+    };
+    tip.addEventListener("pointerenter", () => clearTimeout(timer));
+    tip.addEventListener("pointerleave", leave);
+    for (const strip of strips) {
+      // Each section name travels once, even in a long group.
+      for (const light of strip.querySelectorAll("[data-group] [data-service-light][title]")) {
+        light.title = light.parentElement.dataset.group + " · " + light.title;
+      }
+      const marks = [...strip.querySelectorAll(".group-mark")];
+      if (marks.length < 2) continue;
+      for (const mark of marks) {
+        mark.addEventListener("pointerenter", (event) => {
+          if (event.pointerType === "mouse") show(mark);
+        });
+        mark.addEventListener("pointerleave", (event) => {
+          if (event.pointerType === "mouse" && active === mark) leave();
+        });
+        mark.addEventListener("click", (event) => {
+          if (event.pointerType !== "touch" && event.pointerType !== "pen") return;
+          event.preventDefault();
+          if (active === mark) close();
+          else show(mark);
+        });
+      }
+      function describe(step) {
+        if (!marks[0].getClientRects().length) return;
+        const index = (Math.max(0, marks.indexOf(active)) + step + marks.length) % marks.length;
+        show(marks[index], "← " + (index + 1) + " / " + marks.length + " →");
+      }
+      strip.addEventListener("focus", () => {
+        // Tabbing can scroll a new row into view before the next paint.
+        requestAnimationFrame(() => {
+          if (strip.matches(":focus-visible") && !active) describe(0);
+        });
+      });
+      strip.addEventListener("blur", close);
+      strip.addEventListener("keydown", (event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          if (!marks[0].getClientRects().length) return;
+          event.preventDefault();
+          describe(event.key === "ArrowLeft" ? -1 : 1);
+        }
+      });
+    }
+    document.addEventListener("keydown", (event) => { if (event.key === "Escape") close(); });
+    document.addEventListener("pointerdown", (event) => {
+      if (active && !active.contains(event.target) && !tip.contains(event.target)) close();
+    });
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+  }
+
   function initHostDash() {
+    initSectionTips();
     const picker = document.querySelector("[data-choose-host]");
     if (picker) {
       picker.hidden = false;
