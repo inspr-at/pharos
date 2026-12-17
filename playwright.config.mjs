@@ -4,8 +4,9 @@ import { defineConfig, devices } from "@playwright/test";
 const port = process.env.PHAROS_BROWSER_PORT;
 const barePort = process.env.PHAROS_BROWSER_BARE_PORT;
 const flakyPort = process.env.PHAROS_BROWSER_FLAKY_PORT;
+const layoutPort = process.env.PHAROS_BROWSER_LAYOUT_PORT;
 const runDir = process.env.PHAROS_BROWSER_RUN_DIR;
-if (!port || !barePort || !flakyPort || !runDir) {
+if (!port || !barePort || !flakyPort || !layoutPort || !runDir) {
   throw new Error("Run the browser suite with `npm run test:browser`.");
 }
 const baseURL = `http://127.0.0.1:${port}`;
@@ -57,6 +58,12 @@ export default defineConfig({
       PHAROS_FLEET_DATA_FILE: path.join(runDir, "fleet.json"),
       PHAROS_HOST_PROBES_PATH: path.join(runDir, "host-probes.json"),
       PHAROS_OPERATOR_TOKEN_HASH_FILE: path.join(runDir, "operator-token.sha256"),
+    }),
+    // A dense, deterministic service matrix, isolated from the functional fixtures.
+    server(layoutPort, {
+      PHAROS_DB: path.join(runDir, "layout-hosts.json"),
+      PHAROS_FLEET_DATA_FILE: path.join(runDir, "fleet.json"),
+      PHAROS_HOSTDASH_LINKS: JSON.stringify({ ares: "https://ares.example.test/" }),
     }),
     // No data file configured.
     server(barePort, { PHAROS_DB: path.join(runDir, "bare-hosts.json") }),

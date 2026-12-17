@@ -80,10 +80,15 @@
         const query = input.value.toLowerCase().trim();
         for (const group of document.querySelectorAll(".service-group")) {
           const heading = group.querySelector("h3").textContent.toLowerCase();
-          for (const row of group.querySelectorAll(".service-row")) {
+          const rows = group.querySelectorAll(".service-row");
+          let visible = 0;
+          for (const row of rows) {
             row.hidden = !heading.includes(query) && !row.textContent.toLowerCase().includes(query);
+            if (!row.hidden) visible++;
           }
-          group.hidden = !group.querySelector(".service-row:not([hidden])");
+          group.hidden = visible === 0;
+          group.querySelector("[data-service-count]").textContent =
+            visible === rows.length ? String(visible) : visible + " / " + rows.length;
         }
         document.querySelector("[data-no-services]").hidden = Boolean(document.querySelector(".service-group:not([hidden])"));
       });

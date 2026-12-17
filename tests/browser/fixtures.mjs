@@ -363,6 +363,44 @@ function writeJson(file, value, mode = 0o644) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2), { mode });
 }
 
+// Include the 19-light wrap boundary, mixed states, one oversized group,
+// and the upper bound. These are synthetic data, never operator snapshots.
+export const layoutWidths = [320, 390, 700, 768, 900, 1024, 1280, 1440, 1650, 1920];
+export const layoutGroups = {
+  ares: [4, 7, 4, 4],
+  athena: [7, 5, 6, 4, 7],
+  demeter: [6, 8, 7, 8, 5, 6],
+  hermes: [5, 4, 6],
+  hades: [2, 3, 2],
+  zeus: [21],
+  nyx: [128],
+};
+
+function layoutReports(now) {
+  const groups = [
+    ["Network", "Resolver", "Web proxy", "Gateway", "Routes"],
+    ["Monitoring", "Uptime", "Metrics", "Log relay", "Traffic", "Pulse", "Health", "Events"],
+    ["Storage", "Archive", "Media", "Library", "Sync"],
+    ["Maintenance", "Updates", "Backup", "Scheduler", "Index"],
+    ["Applications"], ["Delivery"],
+  ];
+  return reports(now).map((host) => {
+    const sizes = layoutGroups[host.name];
+    if (!sizes) return host;
+    const rows = sizes.flatMap((size, g) => Array.from({ length: size }, (_, i) => [
+      groups[g][0], groups[g][i + 1] ?? "Worker " + (i + 1), "running",
+    ]));
+    if (host.name === "athena") rows[18][2] = "muted";
+    if (host.name === "demeter") {
+      rows[6][2] = "fault";
+      rows[19][2] = "ok";
+      rows[21][1] = "RegionalServiceObservationAndReportingCoordinator";
+    }
+    const seen = now - (host.name === "hades" ? 7 * MINUTE : 45);
+    return { ...host, last_seen: seen, report_version: 8, hostdash: board(host.name, seen, rows) };
+  });
+}
+
 /** Everything the servers read from the run directory. */
 export function writeFixtures(runDir, port) {
   const now = Math.floor(Date.now() / 1000);
@@ -380,6 +418,7 @@ export function writeFixtures(runDir, port) {
   flaky.cves = flaky.cves.filter((cve) => cve.id !== "CVE-2000-1006");
   flaky.sections[0].hosts[0].cve = { "CVE-2000-1005": { state: "na" } };
   writeJson(path.join(runDir, "flaky-fleet.json"), flaky);
+  writeJson(path.join(runDir, "layout-hosts.json"), layoutReports(now), 0o600);
   writeJson(path.join(runDir, "hosts.json"), reports(now), 0o600);
   writeJson(path.join(runDir, "hosts.json.host-probes.json"), probeState(now), 0o600);
   writeJson(path.join(runDir, "host-probes.json"), probeRegistry(port));

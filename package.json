@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "qa:fleet": "node tests/browser/run-playwright.mjs fleet-layout.spec.mjs --project=chromium-desktop",
+    "qa:fleet:compare": "node tests/browser/compare-fleet.mjs",
     "test:browser": "node tests/browser/run-playwright.mjs"
   },
   "devDependencies": {

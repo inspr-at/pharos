@@ -262,6 +262,24 @@ scripts/check-release-consistency.sh
 a throwaway store. Use synthetic fixture data only, and never commit captured
 infrastructure data.
 
+Fleet layout checks run in the browser suite. For a visual change, capture the
+starting point, change one thing, then repeat with a fresh output directory.
+Use the same fixtures, browser and checks throughout.
+
+```bash
+PHAROS_LAYOUT_DIR=target/before npm run qa:fleet
+PHAROS_LAYOUT_DIR=target/after npm run qa:fleet
+npm run qa:fleet:compare -- target/before target/after
+```
+
+Compare up to five iterations with the baseline. Each directory contains
+synthetic screenshots and a light and dark layout report at ten viewport
+widths. The comparison rejects incomplete runs and excludes failed layouts.
+It retains the first clean layout until another reduces the number of lines
+of lights or total row height without increasing the other. Inspect the
+screenshots for legibility and balance before accepting any result. Stop
+when the layout no longer improves.
+
 [`RELEASE.json`](RELEASE.json) is the single authoritative release coordinate;
 the consistency gate keeps Cargo, Nix, the changelog and the release workflow
 aligned. Publication requires an exact annotated tag at HEAD. The version label

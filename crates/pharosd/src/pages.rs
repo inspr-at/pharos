@@ -466,20 +466,21 @@ fn security_cell(view: &FleetView, row: &HostRow) -> SecurityCell {
 
 fn security_line(view: &FleetView, row: &HostRow) -> String {
     let cell = security_cell(view, row);
-    let parts: Vec<String> = cell
-        .parts
-        .iter()
-        .map(|(class, text)| match *class {
-            "" => e(text),
-            "ink2" => format!(r#"<span class="ink2">{}</span>"#, e(text)),
-            class => format!(r#"<span class="sevc {class}">{}</span>"#, e(text)),
-        })
-        .collect();
-    format!(
-        r#"<span class="security-line">{}{}</span>"#,
-        icon(cell.icon, cell.icon_class),
-        parts.join(" · ")
-    )
+    let mut html = String::from(r#"<span class="security-line">"#);
+    for (i, (class, text)) in cell.parts.iter().enumerate() {
+        let marker = if i == 0 {
+            icon(cell.icon, cell.icon_class)
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            html,
+            r#"<span class="security-part {class}">{marker}{}</span> "#,
+            e(text)
+        );
+    }
+    html.push_str("</span>");
+    html
 }
 
 /// The security cell in words, for the data routes.
@@ -599,7 +600,8 @@ fn update_note(view: &FleetView, row: &HostRow) -> String {
         format!(
             r#"<span class="{class}">{}{}{chip}</span>"#,
             icon(note.icon, ""),
-            e(&note.text)
+            // Bind the separator to the preceding word only in the rendered note.
+            e(&note.text).replace(" · ", "&nbsp;· ")
         )
     });
     let already_stale = parts.is_some_and(|note| note.stale);
@@ -854,12 +856,13 @@ fn phone_item(
         "hsec"
     };
     format!(
-        r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="hcontact {tone}">{contact_icon}{contact} · {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
+        r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="haddress">{address}</span><span class="hcontact {tone}">{contact_icon}{contact} · {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
         label = host_label(base, row),
         strip = hostdash::strip(base, view, row),
         meta = meta.join(" · "),
+        address = address_html(row),
         tone = tone_class(row.contact.tone),
         contact_icon = icon(contact_icon(&row.contact), ""),
         contact = e(&contact_label(&row.contact)),

@@ -83,9 +83,18 @@ fn summary(board: &HostdashSnapshot, fresh: bool) -> String {
     }
     counts
         .into_iter()
-        .zip(["running", "last run OK", "failed", "muted", "unknown"])
+        .zip([
+            ("running", ""),
+            ("last run OK", ""),
+            ("failed", "danger"),
+            ("muted", "warn"),
+            ("unknown", ""),
+        ])
         .filter(|(count, _)| *count != 0)
-        .map(|(count, label)| format!("{count} {label}"))
+        .map(|(count, (label, tone))| match tone {
+            "" => format!("<span>{count} {label}</span>"),
+            _ => format!(r#"<span class="{tone}">{count} {label}</span>"#),
+        })
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -101,21 +110,18 @@ pub(super) fn strip(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> S
     let ttl = seconds_left(row, view.now);
     let age = short_span(view.now.saturating_sub(board.generated).max(0) as u64);
     let mut lights = String::new();
-    let mut group = "";
-    for svc in &board.services {
-        let (state, label) = status(svc, ttl > 0);
-        let gap = if !group.is_empty() && group != svc.group {
-            " group-gap"
-        } else {
-            ""
-        };
-        group = &svc.group;
-        let _ = write!(
-            lights,
-            r#"<span data-service-light class="service-light{gap}" data-state="{state}" title="{} · {} · {label} · {age} ago"></span>"#,
-            e(group),
-            e(&svc.name)
-        );
+    for group in board.services.chunk_by(|a, b| a.group == b.group) {
+        lights.push_str(r#"<span class="light-group">"#);
+        for svc in group {
+            let (state, label) = status(svc, ttl > 0);
+            let _ = write!(
+                lights,
+                r#"<span data-service-light class="service-light" data-state="{state}" title="{} · {} · {label} · {age} ago"></span>"#,
+                e(&svc.group),
+                e(&svc.name)
+            );
+        }
+        lights.push_str("</span>");
     }
     format!(
         r#"<a class="service-strip" data-service-strip data-service-ttl="{ttl}" href="{}#services"><span class="lights" aria-hidden="true">{lights}</span><span class="sr">{} services, </span><span data-service-summary>{}</span></a>"#,
@@ -179,32 +185,27 @@ pub(super) fn detail(view: &FleetView, row: &HostRow) -> String {
     let age = short_span(view.now.saturating_sub(board.generated).max(0) as u64);
     let _ = write!(
         html,
-        r#"<div data-service-ttl="{ttl}"><div class="service-bar"><div><strong data-service-summary>{}</strong><p>Reported by the host · {age} ago</p></div><input hidden type="search" aria-label="Search services" placeholder="Search services" data-service-search></div><div class="service-groups">"#,
-        summary(board, ttl > 0)
+        r#"<div data-service-ttl="{ttl}"><div class="service-bar"><div><strong data-service-summary>{}</strong><p>Reported by the host · {age} ago</p></div><label class="board-search">{}<input hidden type="search" aria-label="Search services" placeholder="Search services" data-service-search></label></div><div class="service-groups">"#,
+        summary(board, ttl > 0),
+        crate::icons::icon("search", ""),
     );
     // Preserve the host's group and service order.
-    let mut group: Option<&str> = None;
-    for svc in &board.services {
-        if group != Some(svc.group.as_str()) {
-            if group.is_some() {
-                html.push_str("</ul></div>");
-            }
-            group = Some(&svc.group);
-            let _ = write!(
-                html,
-                r#"<div class="service-group"><h3>{}</h3><ul>"#,
-                e(&svc.group)
-            );
-        }
-        let (state, label) = status(svc, ttl > 0);
+    for group in board.services.chunk_by(|a, b| a.group == b.group) {
         let _ = write!(
             html,
-            r#"<li class="service-row" id="{}"><span data-service-light class="service-light" data-state="{state}" aria-hidden="true"></span><span>{}</span><span class="service-state">{label}</span></li>"#,
-            e(&svc.id),
-            e(&svc.name)
+            r#"<div class="service-group"><div class="service-heading"><h3>{}</h3><span data-service-count aria-hidden="true">{}</span></div><ul>"#,
+            e(&group[0].group),
+            group.len()
         );
-    }
-    if group.is_some() {
+        for svc in group {
+            let (state, label) = status(svc, ttl > 0);
+            let _ = write!(
+                html,
+                r#"<li class="service-row" id="{}"><span data-service-light class="service-light" data-state="{state}" aria-hidden="true"></span><span>{}</span><span class="service-state">{label}</span></li>"#,
+                e(&svc.id),
+                e(&svc.name)
+            );
+        }
         html.push_str("</ul></div>");
     }
     html.push_str(r#"</div><p data-no-services hidden>No matching services.</p></div></section>"#);
