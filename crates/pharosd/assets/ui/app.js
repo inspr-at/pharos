@@ -137,7 +137,14 @@
         // lose its matches. Hold both places, so an expiry moves nothing.
         const held = input?.value ? [summary.parentElement, block] : [summary.parentElement];
         const heights = held.map((part) => part.getBoundingClientRect().height);
-        held.forEach((part, i) => (part.style.minHeight = heights[i] + "px"));
+        held.forEach((part, i) => {
+          if (heights[i] > 0) part.style.minHeight = heights[i] + "px";
+        });
+        // Reserve the vanished matches only until the reader edits the
+        // query. The summary keeps its height so the search stays anchored.
+        if (input?.value) {
+          input.addEventListener("input", () => block.style.removeProperty("min-height"), { once: true });
+        }
         summary.replaceChildren(expired());
         block.dataset.serviceExpired = "";
         for (const light of block.querySelectorAll("[data-service-light]")) {
@@ -191,7 +198,7 @@
     document.querySelector("[data-host-search]")?.addEventListener("input", search);
     const arrange = document.querySelector("[data-arrange]");
     arrange?.addEventListener("change", () => {
-      if (location.hash === "#hosts") arrange.form.action = new URL("#hosts", arrange.form.action).href;
+      arrange.form.action = new URL("#hosts", arrange.form.action).href;
       arrange.form.requestSubmit();
     });
 

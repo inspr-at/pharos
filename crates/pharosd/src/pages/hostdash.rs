@@ -83,7 +83,7 @@ fn group_mark(group: &str) -> &'static str {
         ("group-media", "media audio video music streaming photos medien"),
         ("group-home", "home automation smarthome haus hausautomation zuhause"),
         ("grid", "fleet fleets agent agents ops operations betrieb"),
-        ("data-file", "docs documents documentation dokumente"),
+        ("data-file", "docs documents documentation dokumente dokumentation"),
         ("server", "platform platforms servers plattform plattformen"),
         ("beacon", "signal signals messaging nachrichten"),
         ("eye", "camera cameras kamera kameras"),
@@ -189,6 +189,48 @@ fn summary(board: &HostdashSnapshot, fresh: bool) -> String {
     html
 }
 
+fn strip_lights(
+    board: &HostdashSnapshot,
+    fresh: bool,
+    age: &str,
+    budget: Option<usize>,
+) -> Option<String> {
+    let mut lights = String::new();
+    for group in board.services.chunk_by(|a, b| a.group == b.group) {
+        lights.push_str(r#"<span class="light-group">"#);
+        if budget.is_some() {
+            // The parent already hides the lamps from assistive technology.
+            // Share the stroke attributes in CSS across all sprite references.
+            let mark = group_mark(&group[0].group);
+            let _ = write!(
+                lights,
+                r##"<svg class="group-mark"><use href="#i-{mark}"/></svg>"##
+            );
+        }
+        for svc in group {
+            let (state, label) = status(svc, fresh);
+            let _ = write!(
+                lights,
+                r#"<span data-service-light class="service-light" data-state="{state}""#
+            );
+            if budget.is_some() {
+                let _ = write!(
+                    lights,
+                    r#" title="{} · {} · {label} · {age} ago""#,
+                    e(&svc.group),
+                    e(&svc.name)
+                );
+            }
+            lights.push_str("></span>");
+        }
+        lights.push_str("</span> ");
+        if budget.is_some_and(|max| lights.len() > max) {
+            return None;
+        }
+    }
+    Some(lights)
+}
+
 pub(super) fn strip(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> String {
     let Some(board) = snapshot(row) else {
         return if configured(row) {
@@ -202,25 +244,13 @@ pub(super) fn strip(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> S
     };
     let ttl = seconds_left(row, view.now);
     let age = short_span(view.now.saturating_sub(board.generated).max(0) as u64);
-    let mut lights = String::new();
-    for group in board.services.chunk_by(|a, b| a.group == b.group) {
-        let _ = write!(
-            lights,
-            r#"<span class="light-group">{}"#,
-            icon(group_mark(&group[0].group), "group-mark")
-        );
-        for svc in group {
-            let (state, label) = status(svc, ttl > 0);
-            let _ = write!(
-                lights,
-                r#"<span data-service-light class="service-light" data-state="{state}" title="{} · {} · {label} · {age} ago"></span>"#,
-                e(&svc.group),
-                e(&svc.name)
-            );
-        }
-        // The space is the gap between groups. See `.lights` in the stylesheet.
-        lights.push_str("</span> ");
-    }
+    // Two copies (table and phone) share three quarters of the response
+    // budget. Preserve every light and the link to the full names even if
+    // unusually long, heavily escaped labels exhaust this host's share.
+    let budget = crate::MAX_RENDERED_RESPONSE_BYTES * 3 / 8 / view.rows.len().max(1);
+    let lights = strip_lights(board, ttl > 0, &age, Some(budget))
+        .or_else(|| strip_lights(board, ttl > 0, &age, None))
+        .expect("compact lights have no optional text budget");
     format!(
         r#"<a class="service-strip" data-service-strip data-service-ttl="{ttl}" href="{}#services"><span class="lights" aria-hidden="true">{lights}</span><span class="sr">{} services, </span><span class="service-summary" data-service-summary>{}</span></a>"#,
         host_href(base, &row.name),

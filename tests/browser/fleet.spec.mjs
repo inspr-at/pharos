@@ -333,7 +333,7 @@ test.describe("fleet page", () => {
   test("hosts arrange by attention and by name", async ({ page }) => {
     await page.goto("/");
     await page.getByLabel("Arrange by").selectOption("name");
-    await expect(page).toHaveURL(/arrange=name/);
+    await expect(page).toHaveURL(/arrange=name.*#hosts$/);
     await expect(page.getByRole("heading", { level: 2, name: "All hosts" })).toBeVisible();
     const names = await page
       .locator(".card[data-host-group] tbody tr")
@@ -618,6 +618,26 @@ test.describe("HostDash drill-down", () => {
       await expect(states).toHaveCount(40);
       await expect(states.first()).toHaveText("Unknown");
       await expect(counts).toHaveText(["2", "2", "3", "33"]);
+      await expect(board.locator("[data-service-alerts]:visible")).toHaveCount(0);
+      await expect(board.locator("[data-service-alerts]").first()).toBeHidden();
+    });
+  });
+
+  test("editing a search after expiry releases space held for the previous results", async ({ page }, info) => {
+    await withFreshReport(info, async (origin) => {
+      await page.goto(origin + "/hosts/demeter");
+      const board = page.locator("[data-board]");
+      const search = board.getByRole("searchbox", { name: "Search services" });
+      await search.fill("Running");
+      const before = await places(search, board);
+      await expire(page);
+      await expect(board.locator("[data-no-services]")).toBeVisible();
+      expectUnmoved(await places(search, board), before);
+      await search.fill("Resolver");
+      await expect(board.locator(".service-row:visible")).toHaveCount(1);
+      const after = await places(search, board);
+      expectUnmoved([after[0]], [before[0]]);
+      expect(after[1][3]).toBeLessThan(before[1][3]);
     });
   });
 
@@ -635,6 +655,12 @@ test.describe("HostDash drill-down", () => {
       await expect(summary).toHaveText("Service report expired");
       await expect(strip.locator('[data-service-light]:not([data-state="unknown"])')).toHaveCount(0);
       expectUnmoved(await places(...still), before);
+      const { width } = page.viewportSize();
+      await page.setViewportSize({ width: width > 900 ? 390 : 1440, height: 900 });
+      const other = hostRow(page, "demeter").locator("[data-service-strip]");
+      await expect(other).toBeVisible();
+      expect((await other.boundingBox()).height).toBeGreaterThanOrEqual(44);
+      await expect(other).toHaveCSS("min-height", "44px");
     });
   });
 

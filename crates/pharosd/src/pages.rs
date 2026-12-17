@@ -691,7 +691,7 @@ fn commits_behind(commits: u32) -> String {
 
 fn hand_declared_line(last_verified: Option<&str>, stale: bool, now: i64) -> String {
     format!(
-        "{}Hand-declared · {}{}",
+        "{}Hand-declared&nbsp;· {}{}",
         icon("hand", ""),
         verified_text(last_verified, now),
         if stale { stale_chip() } else { String::new() }
@@ -815,7 +815,7 @@ fn role_text(view: &FleetView, row: &HostRow, with_site: bool) -> String {
         row.role()
     };
     match (role, site) {
-        (Some(role), Some(site)) => format!("{} · {}", e(role), e(site)),
+        (Some(role), Some(site)) => format!("{}&nbsp;· {}", e(role), e(site)),
         (Some(text), None) | (None, Some(text)) => e(text),
         (None, None) => String::new(),
     }
@@ -2959,6 +2959,56 @@ mod tests {
     }
 
     #[test]
+    fn fleet_fits_response_limit_with_100_hosts_and_128_groups_each() {
+        for wide in [false, true] {
+            let hosts = (0..100)
+                .map(|i| {
+                    let host = format!("node-{i}");
+                    let mut report = report(&host, "6.18.50", "6.18.50");
+                    let board = pharos_core::HostdashSnapshot {
+                        schema: pharos_core::HOSTDASH_SCHEMA.into(),
+                        host: host.clone(),
+                        generated: NOW - 30,
+                        services: (0..128)
+                            .map(|j| pharos_core::HostdashService {
+                                id: format!("svc-{j:016x}"),
+                                group: if wide {
+                                    format!("{}-{j:03}", "&".repeat(92))
+                                } else {
+                                    format!("Network {j}")
+                                },
+                                name: if wide {
+                                    "&".repeat(96)
+                                } else {
+                                    format!("Service {j}")
+                                },
+                                state: pharos_core::HostdashState::Running,
+                            })
+                            .collect(),
+                    };
+                    board.validate_for(&host).unwrap();
+                    report.hostdash = Some(board);
+                    report
+                })
+                .collect();
+            let page = fleet_page(&view_of(None, None, hosts));
+            assert_eq!(page.matches("data-service-light").count(), 2 * 100 * 128);
+            assert_eq!(page.matches("128 running").count(), 2 * 100);
+            if !wide {
+                assert_eq!(
+                    page.matches(r##"href="#i-group-network""##).count(),
+                    2 * 100 * 128
+                );
+            }
+            assert!(
+                page.len() < crate::MAX_RENDERED_RESPONSE_BYTES * 7 / 8,
+                "{} bytes",
+                page.len()
+            );
+        }
+    }
+
+    #[test]
     fn service_marks_and_summaries_are_drawn_here_and_never_by_the_host() {
         let services = |rows: &[(&str, &str, &str)]| -> serde_json::Value {
             rows.iter()
@@ -3817,13 +3867,18 @@ mod tests {
         assert_eq!(view.rows[0].os_version(), Some("25.11"));
         let host_page =
             |view: &FleetView| render_host(&PublicBasePath::root(), None, view, "ares").unwrap();
-        assert!(!fleet_page(&view).contains("Hand-declared ·"));
-        assert!(!host_page(&view).contains("Hand-declared ·"));
+        assert!(!fleet_page(&view)
+            .replace("&nbsp;", " ")
+            .contains("Hand-declared ·"));
+        assert!(!host_page(&view)
+            .replace("&nbsp;", " ")
+            .contains("Hand-declared ·"));
         // A report that names none leaves the file's, and a heartbeat doesn't vouch for it.
         let view = view_with(None, NOW, OLD_CHECK);
         assert_eq!(view.rows[0].os_version(), Some("24.05"));
         // Fleet shows it in the table and in the list of hosts.
         for (page, places) in [(fleet_page(&view), 2), (host_page(&view), 1)] {
+            let page = page.replace("&nbsp;", " ");
             assert!(page.contains("24.05"), "{page}");
             assert_eq!(
                 page.matches("Hand-declared · verified 10 Jan").count(),
@@ -3834,7 +3889,11 @@ mod tests {
         }
         let view = view_with(None, NOW, "2000-02-25T00:00:00Z");
         for page in [fleet_page(&view), host_page(&view)] {
-            assert!(page.contains("Hand-declared · verified"), "{page}");
+            assert!(
+                page.replace("&nbsp;", " ")
+                    .contains("Hand-declared · verified"),
+                "{page}"
+            );
             assert!(!page.contains(&stale_chip()), "{page}");
         }
         // A check after a stale report replaces what that report said.
