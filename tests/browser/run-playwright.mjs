@@ -44,6 +44,7 @@ try {
         PHAROS_BROWSER_PORT: port,
         PHAROS_BROWSER_BARE_PORT: String(await freeLoopbackPort()),
         PHAROS_BROWSER_FLAKY_PORT: String(await freeLoopbackPort()),
+        PHAROS_BROWSER_LAYOUT_PORT: String(await freeLoopbackPort()),
         PHAROS_BROWSER_RUN_DIR: runDir,
       },
     },

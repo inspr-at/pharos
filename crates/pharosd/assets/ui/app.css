@@ -1,5 +1,5 @@
 body { margin:0; }
-.fl { --ground:#f3f8f9;--side-bg:rgba(255,255,255,.7);--side-line:rgba(211,225,233,.78);--side-shadow:rgba(45,75,95,.05);--surface:#ffffff;--raised:#f5fafb;--soft:#f7fbfc;--ring:rgba(205,221,230,.92);--line:rgba(210,226,234,.92);--line-2:rgba(196,214,225,.96);--shadow:0 14px 32px rgba(45,75,95,.08);--shadow-sm:0 10px 26px rgba(45,75,95,.06);--glass:rgba(255,255,255,.66);--glass-2:rgba(255,255,255,.8);--glass-3:rgba(255,255,255,.88);--glass-shadow:rgba(45,75,95,.1);--ink:#17304a;--ink-strong:#12304b;--ink-2:#3d566d;--muted:#586b7f;--nav:#294761;--nav-sel-bg:rgba(223,241,249,.76);--nav-sel:#0f4f80;--pill-ink:#4c6780;--accent:#1f7fb5;--link:#1a6a99;--primary:#186b9c;--on-primary:#ffffff;--sea:#159e99;--sun:#d69b31;--live:#25845f;--stale:#b26a00;--down:#bf3a35;--wait:#8997a3;--ok:#1f7a56;--ok-bg:#e8f6ee;--danger:#b0352f;--danger-bg:#fdecea;--warn:#8a5700;--warn-bg:#fff5df;--sev-critical:#b0352f;--sev-high:#a84b12;--sev-medium:#8a5700;--sev-low:#586b7f;--row-hover:rgba(31,127,181,.035);--hl:rgba(31,127,181,.09);--cv-tint:#1f7fb5;--cv-sep:#748392;--art-o:.84;--side-art-o:.78;--art-blend:multiply;--art-filter:none;color-scheme:light; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; --serif:Georgia,"Times New Roman",serif; min-height:100vh; background:var(--ground); color:var(--ink); font:14px/20px var(--sans); }
+.fl { --ground:#f3f8f9;--side-bg:rgba(255,255,255,.7);--side-line:rgba(211,225,233,.78);--side-shadow:rgba(45,75,95,.05);--surface:#ffffff;--raised:#f5fafb;--soft:#f7fbfc;--ring:rgba(205,221,230,.92);--line:rgba(210,226,234,.92);--line-2:rgba(196,214,225,.96);--shadow:0 14px 32px rgba(45,75,95,.08);--shadow-sm:0 10px 26px rgba(45,75,95,.06);--glass:rgba(255,255,255,.66);--glass-2:rgba(255,255,255,.8);--glass-3:rgba(255,255,255,.88);--glass-shadow:rgba(45,75,95,.1);--ink:#17304a;--ink-strong:#12304b;--ink-2:#3d566d;--muted:#586b7f;--nav:#294761;--nav-sel-bg:rgba(223,241,249,.76);--nav-sel:#0f4f80;--pill-ink:#4c6780;--accent:#1f7fb5;--link:#1a6a99;--primary:#186b9c;--on-primary:#ffffff;--sea:#159e99;--sun:#d69b31;--live:#25845f;--stale:#b26a00;--down:#bf3a35;--wait:#758493;--ok:#1f7a56;--ok-bg:#e8f6ee;--danger:#b0352f;--danger-bg:#fdecea;--warn:#8a5700;--warn-bg:#fff5df;--sev-critical:#b0352f;--sev-high:#a84b12;--sev-medium:#8a5700;--sev-low:#586b7f;--row-hover:rgba(31,127,181,.035);--hl:rgba(31,127,181,.09);--cv-tint:#1f7fb5;--cv-sep:#748392;--art-o:.84;--side-art-o:.78;--art-blend:multiply;--art-filter:none;color-scheme:light; --mono:ui-monospace,SFMono-Regular,Menlo,monospace; --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; --serif:Georgia,"Times New Roman",serif; min-height:100vh; background:var(--ground); color:var(--ink); font:14px/20px var(--sans); }
 .fl[data-theme="dark"] { --ground:#0e1a24;--side-bg:rgba(255,255,255,.025);--side-line:rgba(150,180,205,.14);--side-shadow:rgba(0,0,0,.22);--surface:#15232f;--raised:#1a2a38;--soft:#182634;--ring:rgba(150,180,205,.17);--line:rgba(150,180,205,.13);--line-2:rgba(150,180,205,.25);--shadow:0 14px 32px rgba(0,0,0,.26);--shadow-sm:0 10px 26px rgba(0,0,0,.2);--glass:rgba(21,35,47,.62);--glass-2:rgba(21,35,47,.76);--glass-3:rgba(21,35,47,.84);--glass-shadow:rgba(0,0,0,.3);--ink:#e4edf3;--ink-strong:#eef4f8;--ink-2:#bccbd6;--muted:#98aab9;--nav:#c6d4de;--nav-sel-bg:rgba(124,192,234,.15);--nav-sel:#d3ecfb;--pill-ink:#b5c6d3;--accent:#7cc0ea;--link:#8ccaf0;--primary:#7cc0ea;--on-primary:#0e1a24;--sea:#45c2bb;--sun:#e2ae55;--live:#63c99a;--stale:#e3a64b;--down:#f0928b;--wait:#93a3b1;--ok:#72d1a5;--ok-bg:#132a22;--danger:#f39b94;--danger-bg:#2e1f26;--warn:#e8b562;--warn-bg:#2a2519;--sev-critical:#f39b94;--sev-high:#f2a771;--sev-medium:#e8b562;--sev-low:#a5b5c3;--row-hover:rgba(124,192,234,.05);--hl:rgba(124,192,234,.1);--cv-tint:#7cc0ea;--cv-sep:#8a9aa8;--art-o:.55;--side-art-o:.62;--art-blend:screen;--art-filter:invert(1) hue-rotate(180deg);color-scheme:dark; }
 .fl * { box-sizing:border-box; font-variant-numeric:tabular-nums; }
 .fl a { color:var(--link); } .fl a:hover { color:var(--ink); }
@@ -29,6 +29,12 @@ body { margin:0; }
 .side-anchor { position:relative; z-index:0; height:0; margin-top:-24px; opacity:var(--side-art-o); mix-blend-mode:var(--art-blend); pointer-events:none; }
 .side-art { position:absolute; left:-60px; right:-64px; bottom:-114px; height:634px; -webkit-mask-image:radial-gradient(ellipse at 35% 76%,#000 0 24%,rgba(0,0,0,.82) 39%,rgba(0,0,0,.3) 61%,transparent 82%); mask-image:radial-gradient(ellipse at 35% 76%,#000 0 24%,rgba(0,0,0,.82) 39%,rgba(0,0,0,.3) 61%,transparent 82%); }
 .app.live .side-bottom, .app.live .side-anchor { position:sticky; bottom:18px; }
+/* Keep Fleet in reach after jumping into a long host list or board. */
+@media (min-width:901px) and (min-height:560px) {
+  .app.live:has(.host-jump,.service-board) .side {
+    position:sticky; top:0; align-self:flex-start; height:100dvh;
+  }
+}
 .art-lighthouse { position:absolute; inset:0; background:url('sidebar-lighthouse.webp') left bottom/118% auto no-repeat; filter:var(--art-filter); }
 .seg { display:inline-flex; padding:3px; border:1px solid var(--line-2); border-radius:7px; background:var(--glass); }
 .seg button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:32px; margin:0; padding:0 10px; border:0; border-radius:5px; background:transparent; color:var(--muted); font:600 12px/16px var(--sans); cursor:pointer; }
@@ -72,10 +78,18 @@ body { margin:0; }
 .metric-dot .icon { width:18px; height:18px; }
 .metric b { display:block; font-family:var(--serif); font-size:29px; line-height:1; font-weight:500; color:var(--ink); }
 .metric-l { display:block; margin-top:2px; font-size:12px; line-height:16px; color:var(--muted); }
+.fl a.host-jump { display:grid; min-width:0; border-radius:8px; text-decoration:none; }
+.host-jump .metric-l { color:var(--link); display:flex; align-items:center; gap:4px; }
+.host-jump .metric-l .icon { width:13px; height:13px; }
+.host-jump:is(:hover,:focus-visible) .metric { background:var(--nav-sel-bg); border-color:var(--link); }
+.host-jump:is(:hover,:focus-visible) .metric-l { text-decoration:underline; text-underline-offset:3px; }
+#hosts { scroll-margin-top:16px; }
 .metric.m-down { --mcol:var(--down); --mico:var(--danger); border-color:color-mix(in srgb,var(--down) 24%,transparent); }
 .metric.m-sun { --mcol:var(--sun); --mico:var(--warn); border-color:color-mix(in srgb,var(--stale) 24%,transparent); }
 .metric.m-ok { --mcol:var(--live); --mico:var(--ok); border-color:color-mix(in srgb,var(--live) 22%,transparent); }
 .ptool { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px 12px; margin:0 0 18px; padding:9px; border:1px solid var(--ring); border-radius:8px; background:var(--glass-2); box-shadow:0 12px 30px rgba(54,88,108,.05); }
+/* The jump target is a landmark, not a control. Its fields keep their rings. */
+.fl #hosts:focus { outline:none; }
 .ptool-l, .ptool-r { display:flex; align-items:center; gap:10px; min-width:0; }
 .arrange { position:relative; display:flex; align-items:center; gap:8px; min-height:34px; padding:0 6px; color:var(--muted); font-size:12px; line-height:16px; white-space:nowrap; }
 .arrange select { -webkit-appearance:none; appearance:none; height:34px; margin:0; padding:0 22px 0 2px; border:0; border-radius:6px; background:transparent; color:var(--ink); font:600 13px/16px var(--sans); cursor:pointer; }
@@ -104,7 +118,7 @@ body { margin:0; }
 .place { color:var(--muted); font-size:12px; }
 .table-scroll { overflow-x:auto; }
 .fl table { table-layout:fixed; width:100%; border-collapse:separate; border-spacing:0; }
-.fleet-table, .wide-table { min-width:960px; }
+.wide-table { min-width:960px; }
 .fl th, .fl td { padding:10px 12px; text-align:left; vertical-align:middle; height:46px; overflow-wrap:anywhere; }
 .fl thead th { height:36px; padding:8px 12px; background:var(--raised); border-bottom:1px solid var(--line); font-size:12px; line-height:16px; font-weight:600; color:var(--muted); }
 .fl thead th:first-child { border-top-left-radius:7px; } .fl thead th:last-child { border-top-right-radius:7px; }
@@ -123,25 +137,33 @@ th.host { position:sticky; left:0; z-index:1; background:var(--surface); }
 .sub .icon, .line .icon { width:14px; height:14px; margin-right:4px; }
 .line { display:block; }
 .contact .line .icon { width:16px; height:16px; margin-right:5px; }
-.security-line { display:block; }
-.security-line .icon { margin-right:5px; }
+/* Security. The verdict leads in one line. Open checks, due updates and
+   freshness follow as quiet lines, their marks in one gutter so the text of
+   every line starts on the same edge. */
+.security-line, .update-state { display:block; position:relative; padding-left:21px; text-wrap:pretty; }
+.security-line { font-size:13px; line-height:18px; }
+.security-part { display:inline; margin-right:9px; font-weight:650; }
+.security-part[class*="sev-"] { white-space:nowrap; }
+.security-line.clear .security-part { font-weight:400; color:var(--ink-2); }
+.security-line.unverified .security-part { font-weight:500; }
+.security-line .icon, .update-state > .icon { position:absolute; left:0; top:1.5px; width:15px; height:15px; margin:0; }
 .sevc { color:var(--ink-2); white-space:nowrap; }
 .sevc.sev-critical { color:var(--sev-critical); font-weight:700; }
 .sevc.sev-high { color:var(--sev-high); font-weight:700; }
-.security.critical { background:var(--danger-bg); }
-.update-state { display:block; margin-top:3px; font-size:12px; line-height:16px; color:var(--muted); }
-.update-state .icon { width:14px; height:14px; margin-right:4px; }
-.security.critical .update-state { color:var(--ink-2); }
-.update-state.warn, .security.critical .update-state.warn { color:var(--warn); }
+.security-notes { display:grid; gap:2px; margin-top:4px; }
+.update-state { font-size:12px; line-height:16px; color:var(--muted); }
+.update-state > .icon { top:1px; left:.5px; width:14px; height:14px; }
+.update-state.pending { color:var(--ink-2); }
+.update-state.due { font-weight:600; }
+.update-state.warn { color:var(--warn); }
+.update-state .stale { margin-left:1px; }
 .stale { display:inline-flex; align-items:center; gap:3px; margin-left:6px; padding:0 7px; border-radius:999px; background:var(--warn-bg); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--stale) 26%,transparent); color:var(--warn); font-size:11px; line-height:18px; font-weight:700; white-space:nowrap; vertical-align:middle; }
 .stale .icon { width:12px; height:12px; margin:0; }
 tr.hl th, tr.hl td { background:var(--hl); }
 tr.hl th.host { background:color-mix(in srgb,var(--accent) 9%,var(--surface)); }
-tr.hl td.security.critical { background:var(--danger-bg); }
 tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-offset:3px; }
 .fl tr.dim *, .fl .hitem.dim * { color:var(--muted); }
-.fl tr.dim .icon, .fl .hitem.dim .icon { opacity:.6; }
-.fl tr.dim td.security.critical, .fl .hitem.dim .hsec.critical { background:transparent; }
+.fl :is(tr, .hitem).dim :is(.icon, .group-mark) { opacity:.6; }
 .fl tr.dim .stale, .fl .hitem.dim .stale { background:transparent; }
 .watch-head { display:flex; align-items:center; justify-content:space-between; gap:8px 12px; flex-wrap:wrap; margin-bottom:12px; }
 .watch-tools { display:flex; align-items:center; gap:8px 12px; min-height:44px; flex-wrap:wrap; color:var(--muted); font-size:12px; line-height:16px; }
@@ -223,8 +245,7 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 .hmeta { display:block; margin:2px 0 0 25px; font-size:12px; line-height:16px; color:var(--muted); }
 .hcontact { display:flex; align-items:center; gap:5px; margin:6px 0 0 25px; font-size:13px; line-height:18px; }
 .hcontact .icon { width:16px; height:16px; }
-.hsec { margin:8px 0 0 25px; padding:8px 10px; border:1px solid var(--line); border-radius:7px; }
-.hsec.critical { background:var(--danger-bg); border-color:transparent; }
+.hsec { margin-top:8px; }
 .wstrip { display:grid; grid-auto-flow:column; grid-auto-columns:240px; gap:12px; overflow-x:auto; margin-bottom:22px; padding:2px 2px 12px; }
 .wstrip .wcard { box-shadow:0 4px 12px rgba(45,75,95,.06); }
 .login { position:relative; min-height:100vh; display:flex; flex-direction:column; overflow:hidden; }
@@ -285,8 +306,6 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 @media (max-width:700px) {
   /* The highlighted card already says which CVE; one row keeps the cards still. */
   .watch-tools .ink2 { display:none; }
-  .fleet-table { display:none; }
-  .hlist { display:block; }
   .watch-grid { grid-template-columns:none; grid-auto-flow:column; grid-auto-columns:240px; overflow-x:auto; padding:2px 2px 12px; }
   .wide-table { min-width:0; }
   .wide-table colgroup, .wide-table thead { display:none; }
@@ -301,54 +320,258 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   .kv { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
 }
 
+/* The available width depends on both the navigation and the site card.
+   Switch the whole region so the hidden table leaves no extra tab stop. */
+[data-host-group] {
+  container-type:inline-size; border-radius:16px; box-shadow:var(--shadow-sm);
+  padding:18px 16px 8px;
+}
+[data-host-group] .card-head { padding-inline:5px; margin-bottom:15px; }
+[data-host-group] .site-title > .icon { color:var(--link); }
+[data-host-group] .site-title h2 { overflow-wrap:anywhere; }
+[data-host-group] .host-label { gap:8px; }
+[data-host-group] .host-label .icon {
+  width:26px; height:26px; padding:5px; border-radius:8px;
+  background:var(--raised); color:var(--ink-2);
+}
+.fl .fleet-table :is(td,th) { padding:10px clamp(7px, .75cqi, 12px); line-height:18px; }
+.fl .fleet-table thead th { height:35px; padding-block:8px; color:var(--ink-2); }
+.fl .fleet-table tbody { font-size:13px; }
+.fleet-table .mono { font-size:12px; }
+.fleet-table .role { margin-left:34px; }
+.fleet-table .contact .line { text-wrap:balance; }
+/* One top line per row: each cell starts level with the host name. */
+.fl .fleet-table tbody :is(td,th) { vertical-align:top; padding-block:10px; }
+.fl .fleet-table tbody td { padding-top:14px; }
+.fleet-table tr:is(:hover,:focus-within):not(.hl) > * { background:var(--raised); }
+.fleet-table tr:is(:hover,:focus-within) a.hostname { color:var(--link); }
+.fl [data-host-group] a.hostname { text-underline-offset:4px; }
+.fl [data-host-group] a.hostname:hover { text-decoration-color:currentColor; }
+.haddress { display:none; }
+.hitem { overflow-wrap:anywhere; }
+@container (width < 950px) {
+  [data-host-group] .table-scroll { display:none; }
+  .hlist { display:block; }
+  .hitem .service-strip { max-width:100%; }
+}
+@container (560px <= width < 950px) {
+  .hitem {
+    display:grid; grid-template-columns:1fr 1.15fr 1fr;
+    grid-template-areas:"name service alerts" "meta service alerts" "address contact alerts";
+    gap:4px 18px; align-items:start; padding-block:15px;
+  }
+  .hitem > * { min-width:0; }
+  .hrow { grid-area:name; }
+  .hmeta { grid-area:meta; }
+  .haddress { grid-area:address; display:block; }
+  .haddress .mono { font-size:12px; }
+  .hitem > .service-strip, .hitem > .sub { grid-area:service; align-self:center; }
+  .hitem .hcontact { grid-area:contact; margin:0; align-self:center; font-size:12px; }
+  .hitem:not(:has(> .service-strip, > .sub)) .hcontact { grid-row:1 / -1; }
+  .hitem .hmeta { margin:0; }
+  .haddress .line, .haddress .sub { display:inline; margin-right:6px; }
+  .hitem .hsec { grid-area:alerts; align-self:center; margin:0; }
+}
+@container (width < 560px) {
+  .hitem { padding-block:14px; }
+  .hitem:last-child { padding-bottom:8px; }
+  .hrow { margin-bottom:6px; }
+  .hitem .hmeta, .hitem .hcontact, .hitem .hsec { margin-left:0; }
+  .hitem .service-strip { align-content:center; margin-block:-2px; }
+  .hitem .hmeta { margin-top:7px; }
+}
+
 /* HostDash. Service health stays separate from contact and patch status. */
+[data-host-group] { container-name:hosts; }
 .fl a.service-strip {
-  display:block; margin-top:7px; color:var(--ink-2); text-decoration:none;
-  font:500 12px/16px var(--sans); white-space:normal;
+  min-height:44px; display:block; container:strip / inline-size; border-radius:6px; color:var(--ink-2);
+  text-decoration:none; font:500 12px/16px var(--sans); white-space:normal;
 }
-.service-strip:hover [data-service-summary] { text-decoration:underline; }
-.lights { display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:4px 0; }
+.fl a.service-strip:hover { color:var(--link); }
+.service-strip:hover .service-summary { text-decoration:underline; }
+/* Keep groups intact. Only a group wider than the cell may wrap within
+   itself. Inline boxes let the browser balance rows without measuring JS.
+   The space between two groups has no glyph at this font size, so the gap
+   is exactly the word spacing in any font, and it folds away at a line end. */
+.lights {
+  display:block; width:fit-content; max-width:100%;
+  font-size:0; line-height:0; word-spacing:7px; text-wrap:balance;
+}
+.light-group {
+  display:inline-block; position:relative; max-width:100%; vertical-align:top;
+  word-spacing:0; text-wrap:balance;
+}
+/* Section marks join the lights only where a strip has room for both, and
+   only to tell several groups apart. Narrower strips keep the room for lights. */
+.group-mark { color:var(--muted); }
+.lights .group-mark { display:none; fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; }
+@container strip (width >= 285px) {
+  .lights:not(:has(.light-group:only-child)) { word-spacing:5px; }
+  .lights:not(:has(.light-group:only-child)) .light-group:has(.group-mark) { padding-left:15px; }
+  .lights:not(:has(.light-group:only-child)) .group-mark {
+    display:block; position:absolute; left:0; top:.5px; width:12px; height:12px; stroke-width:2.4;
+  }
+}
+/* One shape per state, so no light is told by colour alone: lit and round is
+   running, a square has failed, a bar is muted and an empty ring has no evidence. */
 .service-light {
-  --bulb:var(--wait);
+  --bulb:var(--wait); --rim:#001c2724;
   display:inline-block; flex:none; width:10px; height:10px; border-radius:50%;
-  border:1px solid color-mix(in srgb,var(--bulb),black 25%);
-  background:radial-gradient(circle at 44% 26%,#fff9,transparent 46%),var(--bulb);
-  box-shadow:inset 0 -2px 3px #0002,0 0 7px color-mix(in srgb,var(--bulb) 45%,transparent);
+  background:radial-gradient(circle at 36% 30%,#ffffff75,transparent 56%),var(--bulb);
+  box-shadow:inset 0 0 0 1px var(--rim);
 }
-.service-light[data-state="running"], .service-light[data-state="ok"] { --bulb:#36c862; }
-.service-light[data-state="stopped"], .service-light[data-state="fault"] { --bulb:#f14742; }
-.service-light[data-state="muted"] { --bulb:var(--sun); }
-.service-light[data-state="unknown"] { opacity:.64; box-shadow:inset 0 1px 3px #0003; }
-.lights .group-gap { margin-left:5px; }
+.lights .service-light { width:9px; height:9px; margin:2px 2px 2px 0; vertical-align:top; }
+/* In the table the first row of lights sits on the line of the host's name. */
+.fleet-table .lights { margin-top:2px; }
+/* Compact the gutters in the narrow desktop table, keeping the bulbs at 9px. */
+@container hosts (950px <= width < 1220px) {
+  .fleet-table .lights { word-spacing:6px; }
+  .fleet-table .lights .service-light { margin-right:1.5px; }
+}
+.service-light:is([data-state="running"],[data-state="ok"],[data-mark="running"]) { --bulb:#1ea56c; }
+.service-light:is([data-state="stopped"],[data-state="fault"],[data-mark="fault"]) { --bulb:#e5423d; border-radius:2px; }
+.service-light:is([data-state="muted"],[data-mark="muted"]) { --bulb:#c98410; border-radius:0; clip-path:inset(27% 0 round 2px); }
+.service-light:is([data-state="unknown"],[data-mark="unknown"]) { background:none; box-shadow:inset 0 0 0 1.5px var(--wait); }
+.fl[data-theme="dark"] .service-light { --rim:#00121c40; }
+.fl[data-theme="dark"] .service-light:is([data-state="running"],[data-state="ok"],[data-mark="running"]) { --bulb:#4dd99c; }
+.fl[data-theme="dark"] .service-light:is([data-state="stopped"],[data-state="fault"],[data-mark="fault"]) { --bulb:#f8645d; }
+.fl[data-theme="dark"] .service-light:is([data-state="muted"],[data-mark="muted"]) { --bulb:var(--sun); }
+/* What the lights add up to: exceptions first, each with its light's shape,
+   then the quiet totals. */
+.service-summary { display:block; }
+.service-strip .service-summary { margin-top:1px; }
+.service-alerts { display:block; color:var(--ink); font-weight:650; }
+.service-alert { margin-right:10px; }
+.service-tally { white-space:nowrap; }
+.service-alert .service-light { width:8px; height:8px; margin-right:6px; }
+.service-named { color:var(--ink-2); font-weight:500; overflow-wrap:anywhere; }
+.service-totals { display:block; color:var(--muted); font-weight:450; }
+.service-totals > span { white-space:nowrap; }
+.service-expired { color:var(--warn); font-weight:600; }
+.service-expired .icon, .service-absent .icon { width:14px; height:14px; margin:-2px 5px 0 0; }
+.fl .service-absent { color:var(--ink-2); }
+.legend .service-light { margin:0 3px; }
+/* A phone card reads top to bottom, so the totals and the evidence run on. */
+@container hosts (width < 560px) {
+  .hitem .service-alerts { display:inline; }
+  .hitem .service-totals { display:inline-block; }
+  .hitem .security-notes { display:flex; flex-wrap:wrap; gap:2px 14px; }
+}
 .host-switch { display:flex; gap:6px; align-items:center; margin-bottom:18px; }
 .host-switch a, .host-switch select, .service-bar input {
   height:44px; min-width:0; border:1px solid var(--line-2);
-  border-radius:10px; background:var(--surface); color:var(--ink); font:inherit;
+  border-radius:11px; background:var(--surface); color:var(--ink); font:inherit;
 }
-.fl .host-switch a { display:grid; place-items:center; flex:0 0 44px; text-decoration:none; font-size:21px; }
-.host-switch a:hover { background:var(--hl); }
+.fl .host-switch a { display:grid; place-items:center; flex:0 0 44px; text-decoration:none; }
+.fl .host-switch .fleet-return { display:none; }
+@media (max-width:900px) {
+  .fl .host-switch .fleet-return {
+    display:grid; border:0; background:none; color:var(--link);
+    font:600 14px var(--sans); text-decoration:underline;
+    text-decoration-color:var(--line-2); text-underline-offset:3px;
+  }
+  .fl .host-switch .fleet-return:hover { text-decoration-color:currentColor; }
+}
 .host-switch select { padding:0 12px; width:16rem; font:600 15px var(--mono); cursor:pointer; }
-.service-board { scroll-margin-top:16px; }
-.service-board .card-head { margin-bottom:6px; }
-.service-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:18px; }
-.service-bar input { background:var(--soft); padding:0 12px; max-width:100%; }
-.service-groups { display:grid; gap:18px; align-items:start; grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr)); }
-.service-group h3 { margin:0 0 6px; padding-left:10px; font-size:13px; font-weight:650; color:var(--ink-2); overflow-wrap:anywhere; }
-.service-group ul { list-style:none; margin:0; padding:3px 14px; background:var(--soft); border:1px solid var(--line); border-radius:15px; }
-.service-row { display:flex; min-height:44px; align-items:center; gap:10px; padding:7px 0; font-weight:600; overflow-wrap:anywhere; }
-.service-row + .service-row { border-top:1px solid var(--line); }
-.service-state { flex:none; margin-left:auto; color:var(--ink-2); font:400 12px/17px var(--sans); }
-.service-row:has([data-state="fault"],[data-state="stopped"]) .service-state { color:var(--danger); font-weight:650; }
-@media (max-width:600px) {
-  .service-bar input { width:100%; }
-  .host-switch select { flex:1; }
-  .service-group ul { padding:2px 10px; }
-  .service-row { gap:8px; }
+.fl .host-switch a:hover, .host-switch select:hover { background:var(--nav-sel-bg); border-color:var(--link); }
+.fl .service-board {
+  container-type:inline-size; scroll-margin-top:16px; border-radius:16px; box-shadow:var(--shadow-sm);
 }
+/* Let a service deep link land with the 44px host switcher and its 18px gap in view. */
+.host-switch + .service-board { scroll-margin-top:calc(16px + 44px + 18px); }
+/* Keep the current host visible on long boards. Reserve room above scroll
+   targets for the switcher, including when tabbing back through the page. */
+@media (min-height:640px) {
+  .fl:has(.host-switch + .service-board) { scroll-padding-top:68px; }
+  .host-switch:has(+ .service-board) {
+    position:sticky; top:0; z-index:3; padding-block:8px;
+    margin-block:-8px 10px; background:var(--ground);
+  }
+  .host-switch + .service-board { scroll-margin-top:10px; }
+}
+.service-board .card-head { margin:0 0 12px; }
 .fl .board-cves { font-size:13px; font-weight:550; margin-right:auto; text-underline-offset:3px; }
-.fl td .service-strip { margin:0; }
-.lights { width:fit-content; max-width:100%; margin-bottom:5px; background:var(--raised); border-radius:9px; padding:6px; box-shadow:inset 0 1px 4px var(--line-2); }
-.lights .service-light { width:9px; height:9px; }
+.board-cves > span, .service-status p > span { white-space:nowrap; }
+.fl .service-board .textlink {
+  padding:0 12px; gap:6px; background:var(--raised); border:1px solid var(--line);
+  border-radius:10px; text-decoration:none;
+}
+.service-board .textlink .icon { width:15px; height:15px; }
+.fl .service-board .textlink:hover { background:var(--nav-sel-bg); border-color:var(--link); }
+/* The search keeps its place: it sits first, and what the report says wraps
+   beside or below it, so neither a long summary nor an expiry can move it. */
+.service-bar {
+  display:grid; grid-template-columns:minmax(0,1fr) 16rem; align-items:start;
+  gap:12px 20px; padding:14px 0 20px; border-top:1px solid var(--line);
+}
+.service-bar:has(.board-search [hidden]) { grid-template-columns:minmax(0,1fr); }
+.service-status { grid-area:1 / 1; min-width:0; font-size:13px; line-height:18px; }
+.service-status .service-summary { font-weight:550; }
+.service-status .service-alerts { display:inline; }
+.service-status .service-totals { display:inline-block; color:var(--ink-2); font-weight:500; }
+.service-status .service-alert .service-light { width:9px; height:9px; }
+.service-bar p { margin:3px 0 0; color:var(--muted); font-size:12px; line-height:16px; }
+.board-search { grid-area:1 / 2; display:flex; position:relative; align-items:center; }
+.board-search:has([hidden]) { display:none; }
+.board-search .icon { position:absolute; left:12px; width:16px; color:var(--muted); pointer-events:none; }
+.service-bar input { background:var(--soft); padding:0 12px 0 36px; width:100%; }
+.service-bar input::placeholder { color:var(--muted); opacity:1; }
+.service-groups {
+  display:grid; gap:20px 28px; align-items:start;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,15.5rem),1fr));
+}
+/* A group is a ruled list under its heading, not a box inside the card. */
+.service-heading {
+  display:flex; align-items:center; gap:9px;
+  min-height:42px; padding:8px; border-bottom:1px solid var(--line-2);
+}
+.service-heading .group-mark { width:16px; height:16px; }
+.service-heading h3 { flex:1; margin:0; min-width:0; font-size:14px; line-height:18px; font-weight:650; overflow-wrap:anywhere; }
+/* Marks and counts only: the summary above the groups spells the words out. */
+.service-heading .service-alerts { display:flex; gap:9px; font-size:12px; line-height:18px; white-space:nowrap; }
+.service-heading .service-alert { display:inline-flex; align-items:center; margin:0; }
+.service-heading .service-alert .service-light { margin-right:5px; }
+/* Stale counts leave with the report, and their room stays so nothing shifts. */
+[data-service-expired] [data-service-alerts] { visibility:hidden; }
+.service-heading [data-service-count] { min-width:1.5em; text-align:right; font:500 12px/18px var(--mono); color:var(--muted); white-space:nowrap; }
+.service-group ul { list-style:none; margin:0; padding:0; }
+.service-row {
+  display:grid; grid-template-columns:10px minmax(0,1fr) auto; gap:10px;
+  min-height:40px; align-items:center; padding:6px 8px;
+  font-weight:550; font-size:13px; line-height:18px; overflow-wrap:anywhere;
+}
+.service-row:not([hidden]) ~ .service-row { border-top:1px solid var(--line); }
+.service-state { color:var(--muted); font:400 12px/17px var(--sans); }
+/* A full tint finds the row; its light and its word say why. */
+.service-row:has([data-state="fault"],[data-state="stopped"]) { background:color-mix(in srgb,var(--down) 9%,transparent); }
+.service-row:has([data-state="fault"],[data-state="stopped"]) .service-state { color:var(--danger); font-weight:650; }
+.service-row:has([data-state="muted"]) { background:color-mix(in srgb,var(--sun) 11%,transparent); }
+.service-row:has([data-state="muted"]) .service-state { color:var(--warn); font-weight:600; }
+.service-row:has([data-state="unknown"]) .service-state { color:var(--ink-2); }
+@media (max-width:600px) {
+  .host-switch select { flex:1; }
+}
+@container (width < 560px) {
+  .service-board .card-head { display:grid; grid-template-columns:1fr auto; gap:4px 8px; }
+  .service-board .textlink { grid-column:2; grid-row:1; }
+  .board-cves { grid-column:1/-1; }
+  .service-bar { grid-template-columns:minmax(0,1fr); }
+  .board-search { grid-area:1 / 1; }
+  .service-status { grid-area:2 / 1; }
+}
+@container (510px <= width < 1034px) {
+  .service-groups:has(> :nth-child(4):last-child) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+/* Fit six sections in two even rows until all six fit side by side.
+   Breakpoints follow the 15.5rem column minimum and 28px gaps. */
+@container (calc(62rem + 84px) <= width < calc(93rem + 140px)) {
+  .service-groups:has(> :nth-child(6):last-child):not(:has(li:nth-child(13))) {
+    grid-template-columns:repeat(3,minmax(0,1fr));
+  }
+}
+@container (width >= 60rem) {
+  .service-row { min-height:38px; }
+}
 .service-group:has(li:nth-child(13)) { grid-column:1/-1; }
-.service-group:has(li:nth-child(13)) ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); column-gap:22px; }
-.service-group:has(li:nth-child(13)) li { border:0; }
+.service-group:has(li:nth-child(13)) ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); column-gap:38px; }
+.service-group:has(li:nth-child(13)) .service-row { border:0; }

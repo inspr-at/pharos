@@ -1,6 +1,7 @@
 //! Only host observations travel here. Opening a local board is explicit, and
 //! no URL, target or markup ever comes from the beacon.
 use super::{e, host_href, short_span, FleetView, HostRow, PublicBasePath};
+use crate::icons::icon;
 use pharos_core::{
     liveness, HostdashService, HostdashSnapshot, HostdashState, Liveness, HOSTDASH_TTL_SECS,
 };
@@ -67,58 +68,182 @@ fn status(svc: &HostdashService, fresh: bool) -> (&'static str, &'static str) {
     }
 }
 
-fn summary(board: &HostdashSnapshot, fresh: bool) -> String {
-    if !fresh {
-        return "Service report expired".into();
-    }
-    let mut counts = [0; 5];
-    for service in &board.services {
-        counts[match service.state {
-            HostdashState::Running => 0,
-            HostdashState::Ok => 1,
-            HostdashState::Fault | HostdashState::Stopped => 2,
-            HostdashState::Muted => 3,
-            HostdashState::Unknown => 4,
-        }] += 1;
-    }
-    counts
-        .into_iter()
-        .zip(["running", "last run OK", "failed", "muted", "unknown"])
-        .filter(|(count, _)| *count != 0)
-        .map(|(count, label)| format!("{count} {label}"))
-        .collect::<Vec<_>>()
-        .join(" · ")
+/// A section mark for a group, from the sprite. A host sends a free name and
+/// nothing else, so the mark is chosen here by familiar words, English or
+/// German, and never by state; an unfamiliar or empty name gets the neutral mark.
+fn group_mark(group: &str) -> &'static str {
+    const MARKS: &[(&str, &str)] = &[
+        ("group-network", "network networking routing router dns proxy vpn gateway ingress netzwerk"),
+        ("group-monitoring", "monitoring monitor metrics observability telemetry logs logging alerts alerting health überwachung"),
+        ("group-storage", "storage backup backups archive files disks data database databases sync speicher daten"),
+        ("group-maintenance", "maintenance updates jobs timers scheduler schedule housekeeping system wartung"),
+        ("group-apps", "applications application apps web sites anwendungen"),
+        ("package", "delivery deploy deployment deployments build builds release releases pipeline pipelines"),
+        ("group-security", "security auth identity secrets access firewall sicherheit"),
+        ("group-media", "media audio video music streaming photos medien"),
+        ("group-home", "home automation smarthome haus hausautomation zuhause"),
+        ("grid", "fleet fleets agent agents ops operations betrieb"),
+        ("data-file", "docs documents documentation dokumente dokumentation"),
+        ("server", "platform platforms servers plattform plattformen"),
+        ("beacon", "signal signals messaging nachrichten"),
+        ("eye", "camera cameras kamera kameras"),
+    ];
+    group
+        .split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .find_map(|word| {
+            MARKS
+                .iter()
+                .find(|(_, known)| known.split(' ').any(|known| known == word))
+                .map(|(mark, _)| *mark)
+        })
+        .unwrap_or("group-other")
 }
 
-pub(super) fn strip(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> String {
+/// The same shape a light wears, beside the words that count it.
+fn mark(state: &str) -> String {
+    format!(r#"<span class="service-light" data-mark="{state}" aria-hidden="true"></span>"#)
+}
+
+fn expired() -> String {
+    format!(
+        r#"<span class="service-expired">{}Service report expired</span>"#,
+        icon("stale", "")
+    )
+}
+
+/// How many services need a look, by the kind of light that shows them.
+fn exceptions(
+    services: &[HostdashService],
+) -> [(usize, &'static str, &'static str, &'static str); 3] {
+    let count = |states: &[HostdashState]| {
+        services
+            .iter()
+            .filter(|svc| states.contains(&svc.state))
+            .count()
+    };
+    [
+        (
+            count(&[HostdashState::Fault, HostdashState::Stopped]),
+            "failed",
+            "fault",
+            "danger",
+        ),
+        (count(&[HostdashState::Muted]), "muted", "muted", "warn"),
+        (count(&[HostdashState::Unknown]), "unknown", "unknown", ""),
+    ]
+}
+
+/// What the lights add up to. Exceptions lead, each with its light's shape, and
+/// a lone one is named; the quiet totals follow. A separator stays with the
+/// words before it, so no line can start with one.
+fn summary(board: &HostdashSnapshot, fresh: bool) -> String {
+    if !fresh {
+        return expired();
+    }
+    let healthy = |state| {
+        board
+            .services
+            .iter()
+            .filter(|svc| svc.state == state)
+            .count()
+    };
+    let odd: Vec<&HostdashService> = board
+        .services
+        .iter()
+        .filter(|svc| !matches!(svc.state, HostdashState::Running | HostdashState::Ok))
+        .collect();
+    let mut html = String::new();
+    if !odd.is_empty() {
+        let named = match odd.as_slice() {
+            [only] => format!(r#": <span class="service-named">{}</span>"#, e(&only.name)),
+            _ => String::new(),
+        };
+        html.push_str(r#"<span class="service-alerts">"#);
+        for (count, label, state, tone) in exceptions(&board.services) {
+            if count > 0 {
+                let _ = write!(
+                    html,
+                    r#"<span class="service-alert {tone}"><span class="service-tally">{}{count} {label}</span>{named}</span> "#,
+                    mark(state)
+                );
+            }
+        }
+        html.push_str("</span>");
+    }
+    let totals: Vec<String> = [
+        (healthy(HostdashState::Running), "running"),
+        (healthy(HostdashState::Ok), "last run OK"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count != 0)
+    .map(|(count, label)| format!("{count} {label}"))
+    .collect();
+    if !totals.is_empty() {
+        let _ = write!(
+            html,
+            r#"<span class="service-totals"><span>{}</span></span>"#,
+            totals.join(" ·</span> <span>")
+        );
+    }
+    html
+}
+
+fn strip_lights(board: &HostdashSnapshot, fresh: bool, age: &str, compact: bool) -> String {
+    let mut lights = String::new();
+    for group in board.services.chunk_by(|a, b| a.group == b.group) {
+        lights.push_str(r#"<span class="light-group">"#);
+        if !compact {
+            // The parent already hides the lamps from assistive technology.
+            // Share the stroke attributes in CSS across all sprite references.
+            let mark = group_mark(&group[0].group);
+            let _ = write!(
+                lights,
+                r##"<svg class="group-mark"><use href="#i-{mark}"/></svg>"##
+            );
+        }
+        for svc in group {
+            let (state, label) = status(svc, fresh);
+            let _ = write!(
+                lights,
+                r#"<span data-service-light class="service-light" data-state="{state}""#
+            );
+            if !compact {
+                let _ = write!(
+                    lights,
+                    r#" title="{} · {} · {label} · {age} ago""#,
+                    e(&svc.group),
+                    e(&svc.name)
+                );
+            }
+            lights.push_str("></span>");
+        }
+        lights.push_str("</span> ");
+    }
+    lights
+}
+
+pub(super) fn strip(
+    base: &PublicBasePath,
+    view: &FleetView,
+    row: &HostRow,
+    compact: bool,
+) -> String {
     let Some(board) = snapshot(row) else {
         return if configured(row) {
-            r#"<span class="sub">No service report</span>"#.into()
+            format!(
+                r#"<span class="sub service-absent">{}No service report</span>"#,
+                icon("unknown", "")
+            )
         } else {
             String::new()
         };
     };
     let ttl = seconds_left(row, view.now);
     let age = short_span(view.now.saturating_sub(board.generated).max(0) as u64);
-    let mut lights = String::new();
-    let mut group = "";
-    for svc in &board.services {
-        let (state, label) = status(svc, ttl > 0);
-        let gap = if !group.is_empty() && group != svc.group {
-            " group-gap"
-        } else {
-            ""
-        };
-        group = &svc.group;
-        let _ = write!(
-            lights,
-            r#"<span data-service-light class="service-light{gap}" data-state="{state}" title="{} · {} · {label} · {age} ago"></span>"#,
-            e(group),
-            e(&svc.name)
-        );
-    }
+    let lights = strip_lights(board, ttl > 0, &age, compact);
     format!(
-        r#"<a class="service-strip" data-service-strip data-service-ttl="{ttl}" href="{}#services"><span class="lights" aria-hidden="true">{lights}</span><span class="sr">{} services, </span><span data-service-summary>{}</span></a>"#,
+        r#"<a class="service-strip" data-service-strip data-service-ttl="{ttl}" href="{}#services"><span class="lights" aria-hidden="true">{lights}</span><span class="sr">{} services, </span><span class="service-summary" data-service-summary>{}</span></a>"#,
         host_href(base, &row.name),
         e(&row.name),
         summary(board, ttl > 0)
@@ -147,66 +272,122 @@ pub(super) fn navigation(base: &PublicBasePath, view: &FleetView, row: &HostRow)
         );
     }
     format!(
-        r#"<nav class="host-switch" aria-label="Host navigation"><a href="{}" rel="prev" aria-label="Previous host" title="Previous host · {}">←</a><select data-choose-host aria-label="Choose host" hidden>{options}</select><a href="{}" rel="next" aria-label="Next host" title="Next host · {}">→</a></nav>"#,
+        r#"<nav class="host-switch" aria-label="Host navigation"><a class="fleet-return" href="{}#hosts">Fleet</a><a href="{}" rel="prev" aria-label="Previous host" title="Previous host · {}">{}</a><select data-choose-host aria-label="Choose host" hidden>{options}</select><a href="{}" rel="next" aria-label="Next host" title="Next host · {}">{}</a></nav>"#,
+        e(base.home()),
         host_href(base, prev),
         e(prev),
+        icon("back", ""),
         host_href(base, next),
-        e(next)
+        e(next),
+        icon("arrow-right", "")
     )
 }
 
 pub(super) fn detail(view: &FleetView, row: &HostRow) -> String {
     let security = row.security(view);
     let count = security.affected();
+    // Each separator stays with the words before it, whatever the font.
     let pending = if view.data.is_none() {
-        "Watchlist unavailable".to_string()
+        "<span>Watched CVEs · Watchlist unavailable</span>".to_string()
     } else if security.unknown > 0 {
-        format!("{count} open · {} unverified", security.unknown)
+        format!(
+            "<span>Watched CVEs · {count} open ·</span> <span>{} unverified</span>",
+            security.unknown
+        )
     } else {
-        format!("{count} open")
+        format!("<span>Watched CVEs · {count} open</span>")
     };
-    let local = row.board_link.as_deref().map(|url| format!(
-        r#"<a class="textlink" rel="noreferrer noopener" href="{}">Open locally<span aria-hidden="true"> ↗</span></a>"#, e(url)
-    )).unwrap_or_default();
+    let local = row
+        .board_link
+        .as_deref()
+        .map(|url| {
+            format!(
+                r#"<a class="textlink" rel="noreferrer noopener" href="{}">Open locally{}</a>"#,
+                e(url),
+                icon("external", "")
+            )
+        })
+        .unwrap_or_default();
     let mut html = format!(
-        r##"<section id="services" data-board class="card service-board" aria-label="HostDash services"><div class="card-head"><h2>Services</h2><a class="board-cves" href="#watched">Watched CVEs · {pending}</a>{local}</div>"##
+        r##"<section id="services" data-board class="card service-board" aria-label="HostDash services"><div class="card-head"><h2>Services</h2><a class="board-cves" href="#watched">{pending}</a>{local}</div>"##
     );
     let Some(board) = snapshot(row) else {
-        html.push_str(r#"<p class="none">No service report</p></section>"#);
+        let _ = write!(
+            html,
+            r#"<p class="none service-absent">{}No service report</p></section>"#,
+            icon("unknown", "")
+        );
         return html;
     };
     let ttl = seconds_left(row, view.now);
     let age = short_span(view.now.saturating_sub(board.generated).max(0) as u64);
+    // The search comes first so that nothing the report changes can move it.
     let _ = write!(
         html,
-        r#"<div data-service-ttl="{ttl}"><div class="service-bar"><div><strong data-service-summary>{}</strong><p>Reported by the host · {age} ago</p></div><input hidden type="search" aria-label="Search services" placeholder="Search services" data-service-search></div><div class="service-groups">"#,
-        summary(board, ttl > 0)
+        r#"<div data-service-ttl="{ttl}"><div class="service-bar"><label class="board-search">{}<input hidden type="search" aria-label="Search services" placeholder="Search services" data-service-search></label><div class="service-status"><strong class="service-summary" data-service-summary>{}</strong><p><span>Reported by the host ·</span> <span>{} ago</span></p></div></div><div class="service-groups">"#,
+        icon("search", ""),
+        summary(board, ttl > 0),
+        e(&age),
     );
     // Preserve the host's group and service order.
-    let mut group: Option<&str> = None;
-    for svc in &board.services {
-        if group != Some(svc.group.as_str()) {
-            if group.is_some() {
-                html.push_str("</ul></div>");
+    for group in board.services.chunk_by(|a, b| a.group == b.group) {
+        // A heading counts its group's exceptions by their marks alone; the
+        // summary above spells the words out. An expired report claims none.
+        let mut alerts = String::new();
+        for (count, label, state, tone) in exceptions(group) {
+            if count > 0 && ttl > 0 {
+                let _ = write!(
+                    alerts,
+                    r#"<span class="service-alert {tone}">{}{count}<span class="sr"> {label}</span></span>"#,
+                    mark(state)
+                );
             }
-            group = Some(&svc.group);
-            let _ = write!(
-                html,
-                r#"<div class="service-group"><h3>{}</h3><ul>"#,
-                e(&svc.group)
-            );
         }
-        let (state, label) = status(svc, ttl > 0);
+        if !alerts.is_empty() {
+            alerts = format!(r#"<span class="service-alerts" data-service-alerts>{alerts}</span>"#);
+        }
         let _ = write!(
             html,
-            r#"<li class="service-row" id="{}"><span data-service-light class="service-light" data-state="{state}" aria-hidden="true"></span><span>{}</span><span class="service-state">{label}</span></li>"#,
-            e(&svc.id),
-            e(&svc.name)
+            r#"<div class="service-group"><div class="service-heading">{}<h3>{}</h3>{alerts}<span data-service-count aria-hidden="true">{}</span></div><ul>"#,
+            icon(group_mark(&group[0].group), "group-mark"),
+            e(&group[0].group),
+            group.len()
         );
-    }
-    if group.is_some() {
+        for svc in group {
+            let (state, label) = status(svc, ttl > 0);
+            let _ = write!(
+                html,
+                r#"<li class="service-row" id="{}"><span data-service-light class="service-light" data-state="{state}" aria-hidden="true"></span><span>{}</span><span class="service-state">{label}</span></li>"#,
+                e(&svc.id),
+                e(&svc.name)
+            );
+        }
         html.push_str("</ul></div>");
     }
     html.push_str(r#"</div><p data-no-services hidden>No matching services.</p></div></section>"#);
     html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_mark;
+
+    #[test]
+    fn section_marks_follow_whole_words_in_display_order() {
+        for (name, mark) in [
+            ("Build agents", "package"),
+            ("OPS", "grid"),
+            ("Agent pool", "grid"),
+            ("Betrieb", "grid"),
+            ("Documentation", "data-file"),
+            ("Platforms", "server"),
+            ("Messaging", "beacon"),
+            ("Outdoor cameras", "eye"),
+            ("Hausautomation", "group-home"),
+            ("Zuhause + Audio", "group-home"),
+            ("Workshops", "group-other"),
+        ] {
+            assert_eq!(group_mark(name), mark, "{name}");
+        }
+    }
 }

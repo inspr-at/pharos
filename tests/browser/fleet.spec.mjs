@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { fleetData } from "./fixtures.mjs";
+import { fleetData, freshReports } from "./fixtures.mjs";
 
 const RUN_DIR = process.env.PHAROS_BROWSER_RUN_DIR;
 const BARE = `http://127.0.0.1:${process.env.PHAROS_BROWSER_BARE_PORT}`;
@@ -34,6 +36,56 @@ async function waitForProbes(page) {
     await page.goto("/");
     await expect(hostRow(page, "hestia")).toContainText("No answer yet");
   }).toPass({ timeout: 20_000 });
+}
+
+/** A server of its own, with one service report that is new right now. The
+ *  shared fixtures age while the suite runs, so by the time a test asks, their
+ *  report may already have expired and prove nothing about expiring. */
+async function withFreshReport(info, run) {
+  const port = await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+  const store = info.outputPath("hosts.json");
+  fs.writeFileSync(store, JSON.stringify(freshReports(Math.floor(Date.now() / 1000))), { mode: 0o600 });
+  const server = spawn(path.resolve("target/debug/pharosd"), [], {
+    env: { PHAROS_ADDR: `127.0.0.1:${port}`, PHAROS_ALLOW_OPEN: "true", PHAROS_DB: store, RUST_LOG: "warn" },
+    stdio: "ignore",
+  });
+  try {
+    const origin = `http://127.0.0.1:${port}`;
+    await expect(async () => expect((await fetch(`${origin}/readyz`)).ok).toBe(true)).toPass({ timeout: 30_000 });
+    await run(origin);
+  } finally {
+    server.kill();
+  }
+}
+
+/** Move a loaded page past the life of its service report. The page has taken
+ *  its deadline from the real clock by now. Installed before the page loads,
+ *  Playwright's clock gives a time origin of -1 until first asked the time, and
+ *  every report then counts as expired from the start. */
+async function expire(page) {
+  await page.clock.install();
+  await page.clock.fastForward(305_000);
+}
+
+/** Where each of these sits on the page, to tell whether anything moved. */
+function places(...locators) {
+  return Promise.all(locators.map((locator) => locator.evaluate((node) => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return [x + scrollX, y + scrollY, width, height];
+  })));
+}
+
+function expectUnmoved(after, before) {
+  for (const [i, box] of after.entries()) {
+    for (const [j, value] of box.entries()) expect(Math.abs(value - before[i][j])).toBeLessThanOrEqual(0.5);
+  }
 }
 
 function watchForViolations(page) {
@@ -281,7 +333,7 @@ test.describe("fleet page", () => {
   test("hosts arrange by attention and by name", async ({ page }) => {
     await page.goto("/");
     await page.getByLabel("Arrange by").selectOption("name");
-    await expect(page).toHaveURL(/arrange=name/);
+    await expect(page).toHaveURL(/arrange=name.*#hosts$/);
     await expect(page.getByRole("heading", { level: 2, name: "All hosts" })).toBeVisible();
     const names = await page
       .locator(".card[data-host-group] tbody tr")
@@ -415,6 +467,60 @@ test.describe("CVE page", () => {
 });
 
 test.describe("HostDash drill-down", () => {
+  test("the host total jumps to the list and keeps it in view when rearranged", async ({ page }) => {
+    await page.goto("/?q=demeter");
+    const jump = page.getByRole("link", { name: /jump to host list/i });
+    await jump.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/q=demeter#hosts$/);
+    const arrange = page.getByLabel("Arrange by");
+    await expect(arrange).toBeInViewport();
+    await expect(hostRow(page, "demeter")).toBeInViewport();
+    const { width, height } = page.viewportSize();
+    if (width > 900 && height >= 560) {
+      await expect(page.locator(".side-nav").getByRole("link", { name: "Fleet" }))
+        .toBeInViewport({ ratio: 1 });
+    }
+    await arrange.selectOption("name");
+    await expect(page).toHaveURL(/arrange=name.*#hosts$/);
+    await expect(arrange).toBeInViewport();
+    await expect(page.getByLabel("Search hosts")).toHaveValue("demeter");
+  });
+
+  test("service deep links keep the host switcher visible across hosts", async ({ page }) => {
+    await page.goto("/");
+    await hostRow(page, "demeter").locator("[data-service-strip]").click();
+    const picker = page.getByLabel("Choose host");
+    const previous = page.getByRole("link", { name: "Previous host", exact: true });
+    const next = page.getByRole("link", { name: "Next host", exact: true });
+    for (const control of [previous, picker, next]) await expect(control).toBeInViewport({ ratio: 1 });
+    await picker.selectOption({ label: "ares" });
+    await expect(page).toHaveURL(/hosts\/ares#services$/);
+    await expect(next).toBeInViewport({ ratio: 1 });
+    await next.click();
+    await expect(page).toHaveURL(/hosts\/artemis#services$/);
+    await expect(previous).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("ArrowLeft");
+    await expect(page).toHaveURL(/hosts\/ares#services$/);
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    await page.locator(".board-cves").click();
+    await expect(next).toHaveAttribute("href", /hosts\/artemis$/);
+    const watched = page.getByRole("heading", { name: "Watched CVEs" });
+    await expect(watched).toBeInViewport({ ratio: 1 });
+    if (page.viewportSize().height >= 640) {
+      await expect(picker).toBeInViewport({ ratio: 1 });
+      expect((await watched.boundingBox()).y).toBeGreaterThanOrEqual(
+        (await picker.boundingBox()).y + (await picker.boundingBox()).height,
+      );
+    }
+    if (page.viewportSize().width <= 900) {
+      const fleet = page.locator(".host-switch").getByRole("link", { name: "Fleet" });
+      await fleet.click();
+      await expect(page).toHaveURL(/\/#hosts$/);
+      await expect(page.getByLabel("Search hosts")).toBeInViewport();
+    }
+  });
+
   test("a strip opens every service in board order alongside watched CVEs", async ({ page }) => {
     const violations = watchForViolations(page);
     await page.goto("/");
@@ -479,6 +585,83 @@ test.describe("HostDash drill-down", () => {
     await expect(board.locator("[data-service-summary]")).toHaveText("Service report expired");
     await expect(board.locator('[data-state="running"]')).toHaveCount(0);
     await expect(board.locator(".service-row:visible .service-state")).toHaveText("Unknown");
+  });
+
+  test("a search is applied again when the report expires, and nothing moves", async ({ page }, info) => {
+    await withFreshReport(info, async (origin) => {
+      await page.goto(`${origin}/hosts/demeter`);
+      const board = page.locator("[data-board]");
+      const summary = board.locator("[data-service-summary]");
+      const search = board.getByRole("searchbox", { name: "Search services" });
+      const states = board.locator(".service-row:visible .service-state");
+      const counts = board.locator("[data-service-count]:visible");
+      await search.fill("Fault");
+      // The report is current, so the search finds the one fault by its state.
+      await expect(summary).toContainText("2 failed");
+      await expect(states).toHaveText(["Fault"]);
+      await expect(counts).toHaveText(["1 / 2"]);
+      const still = [search, board.locator(".board-cves"), page.locator("[data-board] ~ section").first()];
+      const before = await places(...still);
+
+      await expire(page);
+      await expect(summary).toHaveText("Service report expired");
+      // Nothing is known to be a fault any more, so nothing matches.
+      await expect(states).toHaveCount(0);
+      await expect(counts).toHaveCount(0);
+      await expect(board.locator("[data-no-services]")).toBeVisible();
+      await expect(board.locator("[data-service-alerts]:visible")).toHaveCount(0);
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("Fault");
+      expectUnmoved(await places(...still), before);
+
+      await search.fill("Unknown");
+      await expect(states).toHaveCount(40);
+      await expect(states.first()).toHaveText("Unknown");
+      await expect(counts).toHaveText(["2", "2", "3", "33"]);
+      await expect(board.locator("[data-service-alerts]:visible")).toHaveCount(0);
+      await expect(board.locator("[data-service-alerts]").first()).toBeHidden();
+    });
+  });
+
+  test("editing a search after expiry releases space held for the previous results", async ({ page }, info) => {
+    await withFreshReport(info, async (origin) => {
+      await page.goto(origin + "/hosts/demeter");
+      const board = page.locator("[data-board]");
+      const search = board.getByRole("searchbox", { name: "Search services" });
+      await search.fill("Running");
+      const before = await places(search, board);
+      await expire(page);
+      await expect(board.locator("[data-no-services]")).toBeVisible();
+      expectUnmoved(await places(search, board), before);
+      await search.fill("Resolver");
+      await expect(board.locator(".service-row:visible")).toHaveCount(1);
+      const after = await places(search, board);
+      expectUnmoved([after[0]], [before[0]]);
+      expect(after[1][3]).toBeLessThan(before[1][3]);
+    });
+  });
+
+  test("a strip that expires on Fleet keeps its place", async ({ page }, info) => {
+    await withFreshReport(info, async (origin) => {
+      await page.goto(`${origin}/`);
+      const strip = hostRow(page, "demeter").locator("[data-service-strip]");
+      const summary = strip.locator("[data-service-summary]");
+      await expect(summary).toContainText("2 failed");
+      await expect(strip.locator('[data-state="fault"]')).toHaveCount(1);
+      const still = [strip, page.locator(".legends")];
+      const before = await places(...still);
+
+      await expire(page);
+      await expect(summary).toHaveText("Service report expired");
+      await expect(strip.locator('[data-service-light]:not([data-state="unknown"])')).toHaveCount(0);
+      expectUnmoved(await places(...still), before);
+      const { width } = page.viewportSize();
+      await page.setViewportSize({ width: width > 900 ? 390 : 1440, height: 900 });
+      const other = hostRow(page, "demeter").locator("[data-service-strip]");
+      await expect(other).toBeVisible();
+      expect((await other.boundingBox()).height).toBeGreaterThanOrEqual(44);
+      await expect(other).toHaveCSS("min-height", "44px");
+    });
   });
 
   test("an expired light goes dark even on a live beacon, distinct from no service report", async ({ page }) => {

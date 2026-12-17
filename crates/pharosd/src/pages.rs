@@ -28,7 +28,7 @@ use crate::icons::{icon, sprite, WAVE};
 const WATCH_CARDS: usize = 4;
 const HANDLED_PREVIEW: usize = 2;
 const FLEET_COLUMNS: &str = r#"<colgroup><col style="width:17%"><col style="width:11%"><col style="width:12%"><col style="width:19%"><col style="width:14%"><col style="width:27%"></colgroup>"#;
-const SERVICE_COLUMNS: &str = r#"<colgroup><col style="width:14%"><col style="width:22%"><col style="width:9%"><col style="width:10%"><col style="width:15%"><col style="width:12%"><col style="width:18%"></colgroup>"#;
+const SERVICE_COLUMNS: &str = r#"<colgroup><col style="width:13%"><col style="width:24%"><col style="width:9%"><col style="width:9%"><col style="width:15%"><col style="width:12%"><col style="width:18%"></colgroup>"#;
 const FOUR_COLUMNS: &str = r#"<colgroup><col style="width:22%"><col style="width:22%"><col style="width:22%"><col style="width:34%"></colgroup>"#;
 
 fn e(value: &str) -> String {
@@ -437,7 +437,7 @@ fn security_cell(view: &FleetView, row: &HostRow) -> SecurityCell {
     {
         let (_, class, icon_name) = severity_parts(*top);
         if security.unknown > 0 {
-            parts.push(("ink2", format!("{} can't check", security.unknown)));
+            parts.push((PENDING, format!("{} can't check", security.unknown)));
         }
         return SecurityCell {
             icon: icon_name,
@@ -464,22 +464,39 @@ fn security_cell(view: &FleetView, row: &HostRow) -> SecurityCell {
     }
 }
 
+/// The class a pending check carries among a security cell's parts.
+const PENDING: &str = "ink2";
+
+/// The verdict of a security cell: severity and watched counts, or the plain
+/// statement that nothing is watched or nothing can be said. Checks that are
+/// still open, freshness and updates follow in `update_note`, set apart.
 fn security_line(view: &FleetView, row: &HostRow) -> String {
     let cell = security_cell(view, row);
-    let parts: Vec<String> = cell
+    let verdict = match cell.icon {
+        "check" => "clear",
+        "unknown" => "unverified",
+        _ => "affected",
+    };
+    let mut html = format!(r#"<span class="security-line {verdict}">"#);
+    for (i, (class, text)) in cell
         .parts
         .iter()
-        .map(|(class, text)| match *class {
-            "" => e(text),
-            "ink2" => format!(r#"<span class="ink2">{}</span>"#, e(text)),
-            class => format!(r#"<span class="sevc {class}">{}</span>"#, e(text)),
-        })
-        .collect();
-    format!(
-        r#"<span class="security-line">{}{}</span>"#,
-        icon(cell.icon, cell.icon_class),
-        parts.join(" · ")
-    )
+        .filter(|(class, _)| *class != PENDING)
+        .enumerate()
+    {
+        let marker = if i == 0 {
+            icon(cell.icon, cell.icon_class)
+        } else {
+            String::new()
+        };
+        let _ = write!(
+            html,
+            r#"<span class="security-part {class}">{marker}{}</span> "#,
+            e(text)
+        );
+    }
+    html.push_str("</span>");
+    html
 }
 
 /// The security cell in words, for the data routes.
@@ -583,53 +600,85 @@ pub(crate) fn update_note_parts(view: &FleetView, row: &HostRow) -> Option<Updat
     }
 }
 
+/// What stands behind a security cell's verdict, one line each: the checks
+/// still open, the updates a host waits for, then how current the picture is.
 fn update_note(view: &FleetView, row: &HostRow) -> String {
-    let parts = update_note_parts(view, row);
-    let mut html = parts.as_ref().map_or_else(String::new, |note| {
-        let class = if note.class.is_empty() {
-            "update-state".to_string()
-        } else {
-            format!("update-state {}", note.class)
-        };
-        let chip = if note.stale {
-            stale_chip()
+    let line = |class: &str, icon_name: &str, text: &str, stale: bool| {
+        // The space lets a chip that wraps start on the text's own edge.
+        let chip = if stale {
+            format!(" {}", stale_chip())
         } else {
             String::new()
         };
         format!(
-            r#"<span class="{class}">{}{}{chip}</span>"#,
-            icon(note.icon, ""),
-            e(&note.text)
+            r#"<span class="update-state {class}">{}{text}{chip}</span>"#,
+            icon(icon_name, "")
         )
-    });
+    };
+    let mut html = String::new();
+    if let Some((_, text)) = security_cell(view, row)
+        .parts
+        .iter()
+        .find(|(class, _)| *class == PENDING)
+    {
+        html.push_str(&line("pending", "unknown", &e(text), false));
+    }
+    let parts = update_note_parts(view, row);
+    if let Some(note) = &parts {
+        if row.updates.state == UpdatesState::Due {
+            // One line per update, so each keeps its own mark and none needs a separator.
+            let last = row.updates.due.len().saturating_sub(1);
+            for (i, due) in row.updates.due.iter().enumerate() {
+                let (icon_name, text) = match due {
+                    UpdateDue::Reboot { .. } => ("reboot", "Reboot due".to_string()),
+                    UpdateDue::BehindConfig { commits } => ("commit", commits_behind(*commits)),
+                    UpdateDue::OldNixpkgs { age_days } => {
+                        ("package", format!("Updated {age_days} d ago"))
+                    }
+                };
+                html.push_str(&line("due warn", icon_name, &text, note.stale && i == last));
+            }
+        } else {
+            html.push_str(&line(
+                note.class,
+                note.icon,
+                // Bind the separator to the preceding word only in the rendered note.
+                &e(&note.text).replace(" · ", "&nbsp;· "),
+                note.stale,
+            ));
+        }
+    }
     let already_stale = parts.is_some_and(|note| note.stale);
     if !already_stale {
         if let Some(age) = row.stale_computed_age(view) {
-            let _ = write!(
-                html,
-                r#"<span class="update-state">{}Computed from a report {}{}</span>"#,
-                icon("clock", ""),
-                ago(age),
-                stale_chip()
-            );
+            html.push_str(&line(
+                "",
+                "clock",
+                &format!("Computed from a report {}", ago(age)),
+                true,
+            ));
         }
     }
     // A fresh report says nothing about a status someone wrote down long ago.
     if !already_stale {
         if let Some((at, true)) = row.declared_check(view) {
-            let _ = write!(
-                html,
-                r#"<span class="update-state">{}Declared CVE status, {}{}</span>"#,
-                icon("hand", ""),
-                at.map_or_else(
-                    || "not verified".to_string(),
-                    |at| format!("verified {}", short_date(at, view.now))
-                ),
-                stale_chip()
+            let verified = at.map_or_else(
+                || "not verified".to_string(),
+                |at| format!("verified {}", short_date(at, view.now)),
             );
+            html.push_str(&line(
+                "",
+                "hand",
+                &format!("Declared CVE status, {verified}"),
+                true,
+            ));
         }
     }
-    html
+    if html.is_empty() {
+        html
+    } else {
+        format!(r#"<span class="security-notes">{html}</span>"#)
+    }
 }
 
 fn commits_behind(commits: u32) -> String {
@@ -642,7 +691,7 @@ fn commits_behind(commits: u32) -> String {
 
 fn hand_declared_line(last_verified: Option<&str>, stale: bool, now: i64) -> String {
     format!(
-        "{}Hand-declared · {}{}",
+        "{}Hand-declared&nbsp;· {}{}",
         icon("hand", ""),
         verified_text(last_verified, now),
         if stale { stale_chip() } else { String::new() }
@@ -766,7 +815,7 @@ fn role_text(view: &FleetView, row: &HostRow, with_site: bool) -> String {
         row.role()
     };
     match (role, site) {
-        (Some(role), Some(site)) => format!("{} · {}", e(role), e(site)),
+        (Some(role), Some(site)) => format!("{}&nbsp;· {}", e(role), e(site)),
         (Some(text), None) | (None, Some(text)) => e(text),
         (None, None) => String::new(),
     }
@@ -779,7 +828,7 @@ fn fleet_row(
     selected: Option<usize>,
     query: &str,
     with_site: bool,
-    services: bool,
+    services: Option<&str>,
 ) -> String {
     let security_class = if row.security(view).critical() {
         "security critical"
@@ -798,8 +847,7 @@ fn fleet_row(
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
         label = host_label(base, row),
-        strip = if services {
-            let strip = hostdash::strip(base, view, row);
+        strip = if let Some(strip) = services {
             if strip.is_empty() {
                 format!("<td>{}</td>", none_mark())
             } else {
@@ -828,6 +876,7 @@ fn phone_item(
     selected: Option<usize>,
     query: &str,
     with_site: bool,
+    strip: &str,
 ) -> String {
     let mut meta: Vec<String> = Vec::new();
     let role = role_text(view, row, with_site);
@@ -854,12 +903,13 @@ fn phone_item(
         "hsec"
     };
     format!(
-        r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="hcontact {tone}">{contact_icon}{contact} · {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
+        r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="haddress">{address}</span><span class="hcontact {tone}">{contact_icon}{contact}&nbsp;· {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
         label = host_label(base, row),
-        strip = hostdash::strip(base, view, row),
-        meta = meta.join(" · "),
+        // Keep metadata separators with the preceding word across platform fonts.
+        meta = meta.join("&nbsp;· "),
+        address = address_html(row),
         tone = tone_class(row.contact.tone),
         contact_icon = icon(contact_icon(&row.contact), ""),
         contact = e(&contact_label(&row.contact)),
@@ -932,6 +982,7 @@ fn host_group(
     group: HostGroup<'_>,
     selected: Option<usize>,
     query: &str,
+    compact: bool,
 ) -> String {
     let matching = group.rows.iter().any(|row| search_matches(row, query));
     let hidden = if matching { "" } else { " hidden" };
@@ -945,16 +996,30 @@ fn host_group(
     } else {
         (FLEET_COLUMNS, "")
     };
-    let rows: String = group
-        .rows
-        .iter()
-        .map(|row| fleet_row(base, view, row, selected, query, group.with_site, services))
-        .collect();
-    let items: String = group
-        .rows
-        .iter()
-        .map(|row| phone_item(base, view, row, selected, query, group.with_site))
-        .collect();
+    let mut rows = String::new();
+    let mut items = String::new();
+    for row in &group.rows {
+        // The table and phone list display the same report. Render it once.
+        let strip = hostdash::strip(base, view, row, compact);
+        rows.push_str(&fleet_row(
+            base,
+            view,
+            row,
+            selected,
+            query,
+            group.with_site,
+            services.then_some(&strip),
+        ));
+        items.push_str(&phone_item(
+            base,
+            view,
+            row,
+            selected,
+            query,
+            group.with_site,
+            &strip,
+        ));
+    }
     let title = e(group.title);
     format!(
         r#"<section class="card" data-host-group{hidden}><div class="card-head"><div class="site-title">{icon}<h2>{title}</h2><span class="count">{count}</span>{place}</div><span class="count">{right}</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="{title} hosts"><table class="fleet-table"><caption class="sr">{title} hosts and CVE status</caption>{columns}<thead><tr><th scope="col" class="host">Host</th>{services_header}<th scope="col">OS</th><th scope="col">Kernel</th><th scope="col">Contact</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>{rows}</tbody></table></div><ul class="hlist">{items}</ul></section>"#,
@@ -1296,8 +1361,23 @@ fn legend() -> String {
             items.join("")
         )
     };
+    // The same shapes the service lights wear, so no state is told by colour alone.
+    let light = |state: &str, label: &str| {
+        format!(
+            r#"<span><span class="service-light" data-mark="{state}" aria-hidden="true"></span>{label}</span>"#
+        )
+    };
     format!(
-        r#"<footer class="legends" aria-label="Legend">{}{}{}{}</footer>"#,
+        r#"<footer class="legends" aria-label="Legend">{}{}{}{}{}</footer>"#,
+        row(
+            "Services",
+            vec![
+                light("running", "Running or last run OK"),
+                light("fault", "Failed"),
+                light("muted", "Muted"),
+                light("unknown", "Unknown or expired"),
+            ]
+        ),
         row(
             "Severity",
             vec![
@@ -1349,6 +1429,24 @@ pub(super) fn render_fleet(
     view: &FleetView,
     query: &FleetQuery,
 ) -> String {
+    // Measure the entire response, including escaped CVE notes and both
+    // responsive layouts. Retry once without optional marks and hover text.
+    // If even the compact page exceeds 8 MiB, secure_response still rejects it.
+    let page = fleet_html(base, user, view, query, false);
+    if page.len() <= crate::MAX_RENDERED_RESPONSE_BYTES * 7 / 8 {
+        return page;
+    }
+    drop(page);
+    fleet_html(base, user, view, query, true)
+}
+
+fn fleet_html(
+    base: &PublicBasePath,
+    user: Option<&AuthUser>,
+    view: &FleetView,
+    query: &FleetQuery,
+    compact: bool,
+) -> String {
     let selected = query.cve.as_deref().and_then(|id| {
         let data = view.data.as_deref()?;
         view.watchlist
@@ -1363,16 +1461,20 @@ pub(super) fn render_fleet(
         reboots,
     } = fleet_counts(view);
     let metrics = format!(
-        r#"<section class="metrics" aria-label="Fleet summary">{}{}{}{}</section>"#,
+        r##"<section class="metrics" aria-label="Fleet summary"><a class="host-jump" href="#hosts">{}<span class="sr">, jump to host list</span></a>{}{}{}</section>"##,
         metric(
             "",
             "server",
             view.rows.len() as u32,
-            if view.rows.len() == 1 {
-                "host"
-            } else {
-                "hosts"
-            }
+            &format!(
+                "{}{}",
+                if view.rows.len() == 1 {
+                    "host"
+                } else {
+                    "hosts"
+                },
+                icon("chevron-down", "")
+            )
         ),
         metric(
             if affected > 0 { "m-down" } else { "m-ok" },
@@ -1412,7 +1514,7 @@ pub(super) fn render_fleet(
         .map(|cve| format!(r#"<input type="hidden" name="cve" value="{}">"#, e(&cve.id)))
         .unwrap_or_default();
     let tools = format!(
-        r#"<form class="ptool" action="{action}" method="get" role="search" aria-label="Host controls">{keep_cve}<div class="ptool-l"><label class="arrange">Arrange by<select name="arrange" data-arrange>{site}{attention}{name}</select>{chevron}</label><noscript><button class="btn" type="submit">Apply</button></noscript></div><div class="ptool-r"><label class="search">{search}<input type="search" name="q" value="{q}" placeholder="Search hosts…" aria-label="Search hosts" data-host-search></label></div></form>"#,
+        r#"<form class="ptool" id="hosts" tabindex="-1" action="{action}" method="get" role="search" aria-label="Host controls">{keep_cve}<div class="ptool-l"><label class="arrange">Arrange by<select name="arrange" data-arrange>{site}{attention}{name}</select>{chevron}</label><noscript><button class="btn" type="submit">Apply</button></noscript></div><div class="ptool-r"><label class="search">{search}<input type="search" name="q" value="{q}" placeholder="Search hosts…" aria-label="Search hosts" data-host-search></label></div></form>"#,
         action = href(base, "/"),
         site = option(Arrange::Site, "Site"),
         attention = option(Arrange::Attention, "Needs attention"),
@@ -1450,6 +1552,7 @@ pub(super) fn render_fleet(
                         },
                         selected,
                         &query.q,
+                        compact,
                     ));
                 }
             }
@@ -1474,6 +1577,7 @@ pub(super) fn render_fleet(
                     },
                     selected,
                     &query.q,
+                    compact,
                 ));
             }
         }
@@ -1508,6 +1612,7 @@ pub(super) fn render_fleet(
                     },
                     selected,
                     &query.q,
+                    compact,
                 ));
             }
         }
@@ -2889,6 +2994,256 @@ mod tests {
     }
 
     #[test]
+    fn fleet_fits_response_limit_with_100_hosts_and_128_groups_each() {
+        use pharos_core::HostdashState::{Fault, Muted, Ok, Running, Stopped, Unknown};
+        let states = [
+            Running, Ok, Stopped, Fault, Muted, Unknown, Running, Running,
+        ];
+        for (wide, long_notes) in [(false, false), (true, false), (false, true)] {
+            let hosts = (0..100)
+                .map(|i| {
+                    let host = format!("node-{i}");
+                    let mut report = report(&host, "6.18.50", "6.18.50");
+                    let board = pharos_core::HostdashSnapshot {
+                        schema: pharos_core::HOSTDASH_SCHEMA.into(),
+                        host: host.clone(),
+                        generated: NOW - 30,
+                        services: (0..128)
+                            .map(|j| pharos_core::HostdashService {
+                                id: format!("svc-{j:016x}"),
+                                group: if wide {
+                                    format!("{}-{j:03}", "&".repeat(92))
+                                } else {
+                                    format!("Network {j}")
+                                },
+                                name: if wide {
+                                    "&".repeat(96)
+                                } else {
+                                    format!("Service {j}")
+                                },
+                                state: states[j % states.len()],
+                            })
+                            .collect(),
+                    };
+                    board.validate_for(&host).unwrap();
+                    report.hostdash = Some(board);
+                    report
+                })
+                .collect();
+            let note = "&".repeat(3000);
+            let fleet = long_notes.then(|| {
+                let declarations: Vec<_> = (0..100)
+                    .map(|i| listed(&format!("node-{i}"), serde_json::json!({
+                        "CVE-2000-0001": {"state":"unknown", "note":note, "last_verified":"2000-02-20T00:00:00Z"}
+                    })))
+                    .collect();
+                data(serde_json::json!([library_cve("CVE-2000-0001")]), declarations.into())
+            });
+            let view = view_of(fleet, None, hosts);
+            if long_notes {
+                let full = fleet_html(
+                    &PublicBasePath::root(),
+                    None,
+                    &view,
+                    &FleetQuery::default(),
+                    false,
+                );
+                assert!(
+                    full.len() > crate::MAX_RENDERED_RESPONSE_BYTES,
+                    "{} bytes",
+                    full.len()
+                );
+            }
+            let page = fleet_page(&view);
+            assert_eq!(page.matches("data-service-light").count(), 2 * 100 * 128);
+            for (state, per_host) in [
+                ("running", 48),
+                ("ok", 16),
+                ("stopped", 16),
+                ("fault", 16),
+                ("muted", 16),
+                ("unknown", 16),
+            ] {
+                assert_eq!(
+                    page.matches(&format!(r#"data-state="{state}""#)).count(),
+                    2 * 100 * per_host,
+                    "{state}"
+                );
+            }
+            assert_eq!(page.matches(r##"#services""##).count(), 2 * 100);
+            assert_eq!(page.matches("48 running").count(), 2 * 100);
+            if long_notes {
+                assert_eq!(page.matches(&e(&note)).count(), 2 * 100);
+            }
+            if wide || long_notes {
+                assert!(!page.contains(r#"<svg class="group-mark""#));
+                assert!(!page.contains("Service 127 ·"));
+            } else {
+                assert_eq!(
+                    page.matches(r##"href="#i-group-network""##).count(),
+                    2 * 100 * 128
+                );
+            }
+            assert!(
+                page.len() < crate::MAX_RENDERED_RESPONSE_BYTES * 7 / 8,
+                "{} bytes",
+                page.len()
+            );
+        }
+    }
+
+    #[test]
+    fn service_marks_and_summaries_are_drawn_here_and_never_by_the_host() {
+        let services = |rows: &[(&str, &str, &str)]| -> serde_json::Value {
+            rows.iter()
+                .enumerate()
+                .map(|(i, (group, name, state))| {
+                    serde_json::json!({
+                        "id": format!("svc-{i:016x}"), "group": group, "name": name, "state": state,
+                    })
+                })
+                .collect()
+        };
+        let page_with = |rows: &[(&str, &str, &str)], generated: i64| {
+            let mut host = report("ares", "6.18.56", "6.18.56");
+            host.heartbeat_interval_secs = Some(60);
+            host.hostdash = Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema": pharos_core::HOSTDASH_SCHEMA, "host": "ares",
+                    "generated": generated, "services": services(rows),
+                }))
+                .unwrap(),
+            );
+            let view = view_of(None, None, vec![host]);
+            let base = PublicBasePath::root();
+            (
+                fleet_page(&view),
+                render_host(&base, None, &view, "ares").unwrap(),
+            )
+        };
+
+        // A mark is one of the page's own symbols, picked by a familiar word.
+        // A state, a stranger's word or markup in a name picks the neutral one.
+        let (fleet, host) = page_with(
+            &[
+                ("Network & routing", "Resolver", "running"),
+                ("ÜBERWACHUNG", "Uptime", "running"),
+                ("Failures", "Importer", "running"),
+                ("<svg onload=1>", "Audio & <b>", "fault"),
+            ],
+            NOW - 30,
+        );
+        // Fleet draws each strip twice, for the table and for the phone list.
+        for (page, copies) in [(&fleet, 2), (&host, 1)] {
+            for mark in ["group-network", "group-monitoring"] {
+                let drawn = page.matches(&format!(r##"href="#i-{mark}""##)).count();
+                assert_eq!(drawn, copies, "{mark}");
+            }
+            let neutral = page.matches(r##"href="#i-group-other""##).count();
+            assert_eq!(neutral, 2 * copies);
+            assert!(!page.contains("<svg onload"), "{page}");
+            let mut uses = page.split(r##"<use href="#"##).skip(1);
+            assert!(uses.all(|rest| {
+                let id = rest.split('"').next().unwrap();
+                page.contains(&format!(r#"<symbol id="{id}""#))
+            }));
+        }
+
+        // The one exception leads, with its light's shape and its name.
+        let lead = r#"<span class="service-light" data-mark="fault" aria-hidden="true"></span>1 failed</span>: <span class="service-named">Audio &amp; &lt;b&gt;</span>"#;
+        for page in [&fleet, &host] {
+            let alerts = page.find(lead).unwrap_or_else(|| panic!("{page}"));
+            assert!(alerts < page.find("<span>3 running</span>").unwrap());
+        }
+
+        // Several exceptions are counted, not named. A separator stays inside
+        // the words before it, so it cannot start a line.
+        let (fleet, _) = page_with(
+            &[
+                ("Web", "API", "stopped"),
+                ("Web", "Cache", "muted"),
+                ("Web", "Queue", "unknown"),
+                ("Web", "Proxy", "running"),
+                ("Web", "Backup", "ok"),
+            ],
+            NOW - 30,
+        );
+        // Each shape shows in the table, in the phone list and in the legend.
+        for mark in ["fault", "muted", "unknown"] {
+            assert_eq!(fleet.matches(&format!(r#"data-mark="{mark}""#)).count(), 3);
+        }
+        assert!(!fleet.contains("service-named"), "{fleet}");
+        assert!(fleet.contains("<span>1 running ·</span> <span>1 last run OK</span>"));
+
+        // An expired report makes no claim, in the counts or in a mark.
+        let (fleet, host) = page_with(&[("Web", "API", "fault")], NOW - 400);
+        for page in [fleet, host] {
+            assert!(page.contains("Service report expired"));
+            assert!(!page.contains("1 failed"), "{page}");
+            assert!(!page.contains(r#"data-state="fault""#), "{page}");
+        }
+    }
+
+    #[test]
+    fn a_security_cell_sets_its_verdict_apart_from_the_evidence() {
+        let fleet = data(
+            serde_json::json!([
+                kernel_cve("CVE-2000-0001", "6.18.56"),
+                library_cve("CVE-2000-0002")
+            ]),
+            serde_json::json!([listed("ares", serde_json::json!({}))]),
+        );
+        let mut host = serde_json::to_value(report("ares", "6.18.52", "6.18.56")).unwrap();
+        host["freshness"]["nixcfg_comparison"] = serde_json::json!({
+            "upstream_revision": "a1".repeat(20), "relation": "behind", "commits_behind": 3,
+        });
+        let host: Host = serde_json::from_value(host).unwrap();
+        let view = view_of(Some(fleet), None, vec![host]);
+        let row = view.row("ares").unwrap();
+
+        // The words for the data routes stay as they were.
+        assert_eq!(security_text(&view, row), "1 critical · 1 can't check");
+
+        let verdict = security_line(&view, row);
+        assert!(
+            verdict.contains(r#"class="security-line affected""#),
+            "{verdict}"
+        );
+        assert!(verdict.contains("1 critical"), "{verdict}");
+        assert!(!verdict.contains("can't check"), "{verdict}");
+
+        // One line each: the open check, then every update with its own mark.
+        let notes = update_note(&view, row);
+        let lines: Vec<&str> = notes
+            .split(r#"<span class="update-state "#)
+            .skip(1)
+            .collect();
+        assert_eq!(lines.len(), 3, "{notes}");
+        assert!(lines[0].starts_with("pending") && lines[0].contains("1 can&#39;t check"));
+        assert!(lines[1].starts_with("due") && lines[1].contains("Reboot due"));
+        assert!(lines[2].starts_with("due") && lines[2].contains("3 commits behind"));
+        assert!(!notes.contains(" · "), "{notes}");
+
+        // Nothing watched and nothing knowable are different verdicts.
+        let clear = view_of(
+            Some(data(
+                serde_json::json!([]),
+                serde_json::json!([listed("ares", serde_json::json!({}))]),
+            )),
+            None,
+            vec![report("ares", "6.18.56", "6.18.56")],
+        );
+        let line = security_line(&clear, clear.row("ares").unwrap());
+        assert!(line.contains(r#"class="security-line clear""#), "{line}");
+        let unknown = view_of(None, None, vec![report("ares", "6.18.56", "6.18.56")]);
+        let line = security_line(&unknown, unknown.row("ares").unwrap());
+        assert!(
+            line.contains(r#"class="security-line unverified""#),
+            "{line}"
+        );
+    }
+
+    #[test]
     fn lost_board_stays_in_attention_after_expiry_and_missing_file_without_local_link() {
         let store = crate::store::Store::new(None).unwrap();
         let mut heartbeat = serde_json::json!({
@@ -3596,13 +3951,18 @@ mod tests {
         assert_eq!(view.rows[0].os_version(), Some("25.11"));
         let host_page =
             |view: &FleetView| render_host(&PublicBasePath::root(), None, view, "ares").unwrap();
-        assert!(!fleet_page(&view).contains("Hand-declared ·"));
-        assert!(!host_page(&view).contains("Hand-declared ·"));
+        assert!(!fleet_page(&view)
+            .replace("&nbsp;", " ")
+            .contains("Hand-declared ·"));
+        assert!(!host_page(&view)
+            .replace("&nbsp;", " ")
+            .contains("Hand-declared ·"));
         // A report that names none leaves the file's, and a heartbeat doesn't vouch for it.
         let view = view_with(None, NOW, OLD_CHECK);
         assert_eq!(view.rows[0].os_version(), Some("24.05"));
         // Fleet shows it in the table and in the list of hosts.
         for (page, places) in [(fleet_page(&view), 2), (host_page(&view), 1)] {
+            let page = page.replace("&nbsp;", " ");
             assert!(page.contains("24.05"), "{page}");
             assert_eq!(
                 page.matches("Hand-declared · verified 10 Jan").count(),
@@ -3613,7 +3973,11 @@ mod tests {
         }
         let view = view_with(None, NOW, "2000-02-25T00:00:00Z");
         for page in [fleet_page(&view), host_page(&view)] {
-            assert!(page.contains("Hand-declared · verified"), "{page}");
+            assert!(
+                page.replace("&nbsp;", " ")
+                    .contains("Hand-declared · verified"),
+                "{page}"
+            );
             assert!(!page.contains(&stale_chip()), "{page}");
         }
         // A check after a stale report replaces what that report said.

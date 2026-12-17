@@ -174,6 +174,45 @@ const ICONS: &[(&str, &str)] = &[
         "mitigated",
         r#"<path d="M12 3.5 5 6.3v5.2c0 4.3 3 7.6 7 9 4-1.4 7-4.7 7-9V6.3z"/><path d="m9 12.2 2.2 2.2 4-4.2"/>"#,
     ),
+    ("external", r#"<path d="M8.5 7H17v8.5M7 17 17 7"/>"#),
+    // Section marks for service groups. A host sends only a group's name; the
+    // mark is always one of these, chosen by `pages::hostdash::group_mark`.
+    (
+        "group-network",
+        r#"<rect x="9" y="2.5" width="6" height="5.5" rx="1"/><rect x="2.5" y="16" width="6" height="5.5" rx="1"/><rect x="15.5" y="16" width="6" height="5.5" rx="1"/><path d="M5.5 16v-2.5a1 1 0 0 1 1-1h11a1 1 0 0 1 1 1V16M12 12.5V8"/>"#,
+    ),
+    (
+        "group-monitoring",
+        r#"<path d="M3.5 3.5v15a2 2 0 0 0 2 2h15"/><path d="M8.5 16.5v-3M13 16.5v-10M17.5 16.5V10"/>"#,
+    ),
+    (
+        "group-storage",
+        r#"<ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>"#,
+    ),
+    (
+        "group-maintenance",
+        r#"<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>"#,
+    ),
+    (
+        "group-apps",
+        r#"<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 9.5h18M6.5 7h.01M9.5 7h.01"/>"#,
+    ),
+    (
+        "group-security",
+        r#"<path d="M12 3.5 5 6.3v5.2c0 4.3 3 7.6 7 9 4-1.4 7-4.7 7-9V6.3z"/>"#,
+    ),
+    (
+        "group-media",
+        r#"<circle cx="12" cy="12" r="9"/><path d="m10 8.5 5.5 3.5-5.5 3.5z"/>"#,
+    ),
+    (
+        "group-home",
+        r#"<path d="M4 10.5 12 3.5l8 7V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z"/><path d="M9.5 20.5v-6h5v6"/>"#,
+    ),
+    (
+        "group-other",
+        r#"<path d="M13 13.74a2 2 0 0 1-2 0L2.5 8.87a1 1 0 0 1 0-1.74L11 2.26a2 2 0 0 1 2 0l8.5 4.87a1 1 0 0 1 0 1.74z"/><path d="m20 14.29 1.5.84a1 1 0 0 1 0 1.74L13 21.74a2 2 0 0 1-2 0l-8.5-4.87a1 1 0 0 1 0-1.74l1.5-.84"/>"#,
+    ),
 ];
 
 /// One `<symbol>` per icon. Placed once, at the top of each page's body.
