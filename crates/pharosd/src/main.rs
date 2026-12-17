@@ -21,6 +21,7 @@ mod routes;
 mod startup;
 mod store;
 mod ui;
+mod visibility;
 
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
@@ -58,6 +59,7 @@ use crate::ui::*;
 #[derive(Clone)]
 struct AppState {
     store: Arc<Store>,
+    visibility: Arc<visibility::Visibility>,
     auth: AuthState,
     beacon_auth: BeaconAuth,
     host_probes: Option<Arc<HostProbeRuntime>>,
@@ -684,6 +686,7 @@ async fn main() {
         .unwrap_or_else(|error| panic!("host probe startup failed: {error}"))
         .map(Arc::new);
     let state = AppState {
+        visibility: Arc::new(visibility::Visibility::new(host_store_path.as_deref())),
         store,
         auth,
         beacon_auth: startup.beacon_auth,
@@ -752,6 +755,7 @@ mod tests {
 
     fn report_test_state_with_auth(beacon_auth: BeaconAuth) -> AppState {
         AppState {
+            visibility: Arc::new(visibility::Visibility::new(None)),
             store: Arc::new(Store::new(None).expect("in-memory host store starts")),
             auth: AuthState::default(),
             beacon_auth,
@@ -932,6 +936,7 @@ mod tests {
         std::fs::write(&path, include_str!("testdata/pharos1-store.json"))
             .expect("store fixture written");
         let state = AppState {
+            visibility: Arc::new(visibility::Visibility::new(None)),
             store: Arc::new(Store::new(Some(path.clone())).expect("Pharos 1 store loads")),
             ..report_test_state()
         };
@@ -2078,7 +2083,30 @@ mod tests {
         assert_eq!(page.status(), reqwest::StatusCode::UNAUTHORIZED);
 
         // Every route that can change state refuses it, with a well-formed request.
-        assert_eq!(mutating_routes(), ["/auth/logout", "/register", "/report"]);
+        assert_eq!(
+            mutating_routes(),
+            ["/auth/logout", "/fleet/visibility", "/register", "/report"]
+        );
+        let preference = || {
+            client
+                .post(format!("{base}/fleet/visibility"))
+                .header("sec-fetch-site", "same-origin")
+                .form(&[("hide", "ares")])
+        };
+        assert_eq!(
+            preference()
+                .header("authorization", bearer("operator-read-token"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            reqwest::StatusCode::UNAUTHORIZED
+        );
+        // A loopback view has no signed-in owner for a preference.
+        assert_eq!(
+            preference().send().await.unwrap().status(),
+            reqwest::StatusCode::FORBIDDEN
+        );
         let report = client
             .post(format!("{base}/report"))
             .header("authorization", bearer("operator-read-token"))

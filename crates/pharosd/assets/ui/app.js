@@ -43,6 +43,8 @@
     for (const group of document.querySelectorAll("[data-host-group]")) {
       group.hidden = !group.querySelector("[data-host]:not([hidden])");
     }
+    const hiddenHosts = document.querySelector("#hidden-hosts");
+    if (hiddenHosts) hiddenHosts.open = Boolean(query && !hiddenHosts.hidden);
     const empty = document.querySelector("[data-host-empty]");
     if (empty) empty.hidden = Boolean(document.querySelector("[data-host-group]:not([hidden])"));
     const keep = (url) => {
@@ -296,6 +298,12 @@
     }
 
     document.querySelector("[data-host-search]")?.addEventListener("input", search);
+    const hiddenHosts = document.querySelector("#hidden-hosts");
+    if (hiddenHosts && location.hash === "#hidden-hosts") hiddenHosts.open = true;
+    document.querySelector("#visibility")?.addEventListener("submit", (event) => {
+      event.target.elements.q.value = document.querySelector("[data-host-search]").value.trim();
+    });
+
     const arrange = document.querySelector("[data-arrange]");
     arrange?.addEventListener("change", () => {
       arrange.form.action = new URL("#hosts", arrange.form.action).href;

@@ -165,6 +165,71 @@ fn operator_links_are_plain_web_origins() {
     }
 }
 
+fn personal_view(state: &AppState, user: Option<&AuthUser>) -> FleetView {
+    let mut view = fleet_view(state);
+    view.hidden = user.and_then(|user| state.visibility.hidden(&user.operator_ref));
+    view
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct VisibilityForm {
+    hide: Option<String>,
+    unhide: Option<String>,
+    arrange: Option<String>,
+    q: Option<String>,
+    cve: Option<String>,
+}
+
+/// Browser-only, explicit and safe to repeat. Fetch Metadata is set by the
+/// browser even for ordinary HTML forms. Reject missing or cross-site context.
+pub(super) async fn update_visibility(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::Form(form): axum::Form<VisibilityForm>,
+) -> Response {
+    let Some(user) = state.auth.human_user(&headers) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if headers
+        .get("sec-fetch-site")
+        .is_none_or(|site| site != "same-origin")
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let (host, hide) = match (form.hide, form.unhide) {
+        (Some(name), None) => (name, true),
+        (None, Some(name)) => (name, false),
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    if fleet_view(&state).row(&host).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let visibility = state.visibility.clone();
+    if !matches!(
+        tokio::task::spawn_blocking(move || visibility.set_hidden(&user.operator_ref, &host, hide))
+            .await,
+        Ok(Ok(()))
+    ) {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Could not confirm your preference. Reload Fleet and try again.",
+        )
+            .into_response();
+    }
+    let query = FleetQuery {
+        arrange: Arrange::parse(form.arrange.as_deref()),
+        q: form.q.unwrap_or_default(),
+        cve: form.cve.filter(|id| !id.is_empty()),
+    };
+    let location =
+        crate::pages::fleet_location(&state.public_base_path, &query, query.cve.as_deref());
+    (
+        no_store_headers(),
+        Redirect::to(&format!("{location}#hosts")),
+    )
+        .into_response()
+}
+
 pub(super) async fn home(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -175,12 +240,13 @@ pub(super) async fn home(
         arrange: Arrange::parse(params.arrange.as_deref()),
         q: params.q.unwrap_or_default(),
     };
+    let user = state.auth.human_user(&headers);
     no_store_html(
         &state,
         render_fleet(
             &state.public_base_path,
-            state.auth.human_user(&headers).as_ref(),
-            &fleet_view(&state),
+            user.as_ref(),
+            &personal_view(&state, user.as_ref()),
             &query,
         ),
     )
@@ -257,10 +323,11 @@ pub(super) async fn host_page(
     headers: HeaderMap,
     AxumPath(name): AxumPath<String>,
 ) -> Response {
+    let user = state.auth.human_user(&headers);
     let page = render_host(
         &state.public_base_path,
-        state.auth.human_user(&headers).as_ref(),
-        &fleet_view(&state),
+        user.as_ref(),
+        &personal_view(&state, user.as_ref()),
         &name,
     );
     found_or_404(&state, &headers, page, &name)
@@ -394,6 +461,7 @@ mod tests {
     #[test]
     fn signed_in_pages_offer_a_mount_aware_logout() {
         let user = AuthUser {
+            operator_ref: String::new(),
             display_name: "<operator>".to_string(),
         };
         let html = account_html(&PublicBasePath::parse("/pharos").unwrap(), Some(&user));

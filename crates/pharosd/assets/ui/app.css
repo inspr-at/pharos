@@ -381,6 +381,54 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   .hitem .hmeta { margin-top:7px; }
 }
 
+/* A separate action, never nested in the link to the host. */
+.fleet-label { display:flex; flex-wrap:wrap; align-items:center; gap:2px 4px; min-width:0; }
+.fleet-label .host-label, .hidden-hosts li > * { min-width:0; }
+.hide-host, .hidden-hosts button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;
+  background:transparent; color:var(--muted); border:0; border-radius:7px; padding:0;
+}
+.hide-host { width:28px; height:28px; margin-block:-1px; }
+.hrow .fleet-label { flex:1; justify-content:space-between; }
+.fleet-table .fleet-label {
+  display:grid; grid-template-columns:minmax(0,1fr) 28px; margin-right:-5px; gap:2px; align-items:start;
+}
+@container hosts (950px <= width < 1200px) {
+  .fleet-table .fleet-label { grid-template-columns:minmax(0,1fr) 24px; gap:1px; margin-right:-6px; }
+  .fleet-table .hide-host { width:24px; }
+  .fleet-table .fleet-label .host-label { gap:4px; }
+  .fleet-table .fleet-label .host-label > .icon { width:18px; padding:1px; background:none; }
+  .fleet-table .fleet-label + .role { margin-left:22px; }
+}
+.hrow .hide-host { width:44px; height:44px; margin-block:-7px; }
+.hidden-hosts button { color:var(--link); min-height:44px; padding-inline:10px; font:600 13px var(--sans); }
+.hide-host:is(:hover,:focus-visible), .hidden-hosts button:is(:hover,:focus-visible) {
+  color:var(--link); background:var(--nav-sel-bg);
+}
+.fl .hidden-hosts { padding:0 20px; scroll-margin-top:16px; }
+.hidden-hosts summary {
+  display:grid; grid-template-columns:auto 1fr auto auto; align-items:center; gap:6px 12px;
+  min-height:60px; padding-block:12px; cursor:pointer; list-style:none; color:var(--ink-2);
+}
+.hidden-hosts summary::-webkit-details-marker { display:none; }
+.hidden-hosts summary > .icon { color:var(--muted); }
+.hidden-hosts summary:hover > .icon { color:var(--link); }
+.hidden-hosts[open] summary > .icon:last-child { transform:rotate(180deg); }
+.hidden-counts { display:flex; flex-wrap:wrap; gap:3px 16px; font-size:13px; font-variant-numeric:tabular-nums; }
+.hidden-hosts p { margin:0 0 14px; color:var(--muted); font-size:13px; }
+.hidden-hosts ul { list-style:none; padding:0; margin:0; }
+.hidden-hosts li {
+  display:grid; grid-template-columns:1fr 1fr 1fr auto; align-items:center;
+  gap:4px 16px; padding-block:10px; border-top:1px solid var(--line); font-size:13px; overflow-wrap:anywhere;
+}
+@container hosts (width < 760px) {
+  .hidden-hosts summary { grid-template-columns:auto 1fr auto; }
+  .hidden-counts { grid-column:1 / -1; grid-row:2; }
+  .hidden-hosts li { grid-template-columns:minmax(0,1fr) auto; gap:4px; padding-block:14px; }
+  .hidden-hosts li button { grid-column:2; grid-row:1 / 3; }
+  .hidden-hosts li > div:last-of-type { grid-column:1 / -1; }
+}
+
 /* HostDash. Service health stays separate from contact and patch status. */
 [data-host-group] { container-name:hosts; }
 .fl a.service-strip {

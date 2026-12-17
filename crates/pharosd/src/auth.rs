@@ -184,8 +184,9 @@ impl RateWindow {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AuthUser {
+    pub(crate) operator_ref: String,
     pub display_name: String,
 }
 
@@ -196,7 +197,6 @@ struct LoginIdentity {
 }
 
 struct Session {
-    #[allow(dead_code)]
     subject: String,
     display_name: String,
     expires: i64,
@@ -678,6 +678,7 @@ impl Auth {
             .get(&sid)
             .filter(|s| s.expires > now())
             .map(|session| AuthUser {
+                operator_ref: operator_ref_from_principal(self.issuer.as_str(), &session.subject),
                 display_name: session.display_name.clone(),
             })
     }
@@ -2220,6 +2221,7 @@ mod tests {
         fleet_data.refresh();
 
         let state = crate::AppState {
+            visibility: Arc::new(crate::visibility::Visibility::new(Some(&store_path))),
             started_at: crate::now_unix(),
             store: Arc::new(crate::store::Store::new(Some(store_path)).unwrap()),
             auth: auth.clone(),
@@ -2253,6 +2255,7 @@ mod tests {
             .iter()
             .chain(DATA_ROUTES.iter())
             .map(|(route, _)| route.to_string())
+            .chain(std::iter::once("/fleet/visibility".to_string()))
             .chain(OPEN_ROUTES.iter().map(|(route, _, _)| route.to_string()))
             .collect();
         assert_eq!(walked, declared_routes());
@@ -2334,6 +2337,102 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK, "{route}");
             assert!(says_something(&response.text().await.unwrap()), "{route}");
         }
+
+        let url = format!("{base}/fleet/visibility");
+        let post = || {
+            client
+                .post(&url)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        };
+        let action = |body: &'static str| {
+            post()
+                .header(header::COOKIE, &cookie)
+                .header("sec-fetch-site", "same-origin")
+                .body(body)
+        };
+        assert_eq!(
+            post().body("hide=hermes").send().await.unwrap().status(),
+            StatusCode::SEE_OTHER
+        );
+        assert_eq!(
+            post()
+                .bearer_auth("not-a-browser-session")
+                .body("hide=hermes")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for site in ["cross-site", "same-site", "none", ""] {
+            assert_eq!(
+                post()
+                    .header(header::COOKIE, &cookie)
+                    .header("sec-fetch-site", site)
+                    .body("hide=hermes")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(
+            action("hide=absent").send().await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            action("hide=hermes&unhide=demeter")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        let hidden = action("hide=hermes&arrange=name&q=a%26b")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hidden.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            hidden.headers()[header::LOCATION],
+            "/?arrange=name&q=a%26b#hosts"
+        );
+        let second = signed_in_cookie(&auth, &provider).await;
+        let get = |path: &str| {
+            client
+                .get(format!("{base}{path}"))
+                .header(header::COOKIE, &second)
+        };
+        let fleet = get("/").send().await.unwrap().text().await.unwrap();
+        assert!(fleet.contains("Hidden hosts (1)") && fleet.contains("Unhide hermes"));
+        assert!(!fleet.contains("Hide hermes"));
+        assert!(get("/fleet.json")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+            .contains("hermes"));
+        assert_eq!(
+            get("/hosts/hermes").send().await.unwrap().status(),
+            StatusCode::OK
+        );
+        let detail = get("/hosts/demeter")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(!detail.contains("/hosts/hermes"));
+        assert_eq!(
+            action("unhide=hermes").send().await.unwrap().status(),
+            StatusCode::SEE_OTHER
+        );
+        let fleet = get("/").send().await.unwrap().text().await.unwrap();
+        assert!(!fleet.contains("Hidden hosts (") && fleet.contains("Hide hermes"));
 
         app_task.abort();
         drop(server);

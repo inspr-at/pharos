@@ -366,6 +366,9 @@ impl HostRow {
 
 /// Everything one page render needs, at one moment.
 pub(crate) struct FleetView {
+    /// Set only for the signed-in Fleet and host pages. Keep every row for
+    /// direct host links, watchlist evidence and the full inventory.
+    pub(crate) hidden: Option<std::collections::BTreeSet<String>>,
     pub(crate) data: Option<Arc<FleetData>>,
     pub(crate) problem: Option<String>,
     pub(crate) configured: bool,
@@ -431,6 +434,7 @@ impl FleetView {
             .map(|data| watched(data, &rows, now))
             .unwrap_or_default();
         Self {
+            hidden: None,
             data,
             problem,
             configured,
@@ -438,6 +442,16 @@ impl FleetView {
             rows,
             watchlist,
         }
+    }
+
+    pub(crate) fn is_hidden(&self, row: &HostRow) -> bool {
+        self.hidden
+            .as_ref()
+            .is_some_and(|names| names.contains(&row.name))
+    }
+
+    pub(crate) fn visible_rows(&self) -> impl Iterator<Item = &HostRow> {
+        self.rows.iter().filter(|row| !self.is_hidden(row))
     }
 
     pub(crate) fn row(&self, name: &str) -> Option<&HostRow> {
