@@ -1,5 +1,11 @@
 # Pharos Changelog
 
+## 261217095242.0.0 - 2026-12-17
+
+- Fleet layout: service groups keep together and balance across rows, each group carries a mark with a section tooltip, and service strips sit in a quiet inset panel; host navigation, the phone list and keyboard paths are improved. Metadata separators stay with the preceding word on every platform font (PHAROS-364).
+- The Fleet page is rendered once and, if its size passes 7/8 of the rendered-response limit, rendered again without group marks and tooltips; service states, service links and notes are always kept. Fleets whose compact page still exceeds the 8 MiB limit fail as before; PHAROS-365 tracks a real page-size design (PHAROS-364).
+- On expiry of a host's service report while a search is active, the held layout height is released on the next search edit (PHAROS-364).
+
 ## 261216105534.0.0 - 2026-12-16
 
 - Release image: Debian snapshot 20261216T060000Z, for `login` and `passwd` 1:4.13.1+dfsg1-0+deb12u1 (CVE-2026-150246, HIGH), which the image scan reported on the first build of this release (PHAROS-358).
