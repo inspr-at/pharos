@@ -308,3 +308,68 @@ test("six sections use two even rows and long boards retain the current host", a
   await expect(lights).toBeInViewport({ ratio: 1 });
   expect((await lights.boundingBox()).height).toBeGreaterThanOrEqual(44);
 });
+
+test("section labels float above aligned groups without shifting hosts", async ({ page }, info) => {
+  const touch = info.project.use.hasTouch;
+  await page.setViewportSize({ width: touch ? 390 : 1650, height: 900 });
+  await page.goto(origin + "/#hosts");
+  const strip = (name) => page.locator('[data-host^="' + name + ' "]:visible [data-service-strip]');
+  const link = strip("demeter");
+  await link.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  const marks = link.locator(".group-mark");
+  const tip = page.getByRole("tooltip");
+  const positions = () => page.locator("[data-host]:visible").evaluateAll((els) => els.map((el) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    return [x, y, width, height];
+  }));
+  const tracks = (name) => strip(name).locator(".group-mark").evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().left));
+  const columns = await tracks("hermes");
+  expect(new Set(columns).size).toBe(3);
+  expect(await tracks("demeter")).toEqual([...columns, ...columns]);
+  expect(await tracks("athena")).toEqual([...columns, ...columns.slice(0, 2)]);
+  for (const name of ["athena", "demeter"]) {
+    const row = strip(name);
+    const alert = await row.locator(".service-alerts").boundingBox();
+    const totals = await row.locator(".service-totals").boundingBox();
+    const panel = await row.locator(".lights").boundingBox();
+    expect(Math.abs(alert.y - totals.y)).toBeLessThan(1);
+    expect(alert.x + alert.width + 9).toBeLessThan(totals.x);
+    expect(Math.abs(totals.x + totals.width - panel.x - panel.width)).toBeLessThan(1);
+  }
+  const start = await positions();
+  const monitoring = marks.nth(1);
+  if (touch) await monitoring.tap();
+  else await monitoring.hover();
+  await expect(tip).toHaveText("Monitoring");
+  const label = await tip.boundingBox();
+  expect(label.y + label.height).toBeLessThan((await monitoring.boundingBox()).y);
+  expect(await positions()).toEqual(start);
+  if (touch) {
+    await monitoring.tap();
+    await expect(tip).toBeHidden();
+    await marks.first().tap();
+    await expect(tip).toHaveText("Network");
+    await link.locator(".service-summary").tap();
+  } else {
+    await tip.hover();
+    await page.waitForTimeout(240);
+    await expect(tip).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(tip).toBeHidden();
+    await page.mouse.move(0, 0);
+    await link.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(link).toBeFocused();
+    await expect(tip).toContainText("Network");
+    await page.keyboard.press("ArrowLeft");
+    await expect(tip).toContainText("Delivery");
+    await page.keyboard.press("ArrowRight");
+    await expect(tip).toContainText("Network");
+    await page.keyboard.press("Escape");
+    await expect(tip).toBeHidden();
+    await page.keyboard.press("Enter");
+  }
+  await expect(page).toHaveURL(/\/hosts\/demeter#services$/);
+});

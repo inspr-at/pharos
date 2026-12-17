@@ -192,8 +192,12 @@ fn summary(board: &HostdashSnapshot, fresh: bool) -> String {
 fn strip_lights(board: &HostdashSnapshot, fresh: bool, age: &str, compact: bool) -> String {
     let mut lights = String::new();
     for group in board.services.chunk_by(|a, b| a.group == b.group) {
-        lights.push_str(r#"<span class="light-group">"#);
         if !compact {
+            let _ = write!(
+                lights,
+                r#"<span class="light-group" data-group="{}">"#,
+                e(&group[0].group)
+            );
             // The parent already hides the lamps from assistive technology.
             // Share the stroke attributes in CSS across all sprite references.
             let mark = group_mark(&group[0].group);
@@ -201,6 +205,8 @@ fn strip_lights(board: &HostdashSnapshot, fresh: bool, age: &str, compact: bool)
                 lights,
                 r##"<svg class="group-mark"><use href="#i-{mark}"/></svg>"##
             );
+        } else {
+            lights.push_str(r#"<span class="light-group">"#);
         }
         for svc in group {
             let (state, label) = status(svc, fresh);
@@ -209,12 +215,7 @@ fn strip_lights(board: &HostdashSnapshot, fresh: bool, age: &str, compact: bool)
                 r#"<span data-service-light class="service-light" data-state="{state}""#
             );
             if !compact {
-                let _ = write!(
-                    lights,
-                    r#" title="{} · {} · {label} · {age} ago""#,
-                    e(&svc.group),
-                    e(&svc.name)
-                );
+                let _ = write!(lights, r#" title="{} · {label} · {age} ago""#, e(&svc.name));
             }
             lights.push_str("></span>");
         }
