@@ -5,6 +5,10 @@ use super::*;
 fn human_routes() -> Router<AppState> {
     Router::new()
         .route("/", get(home))
+        .route(
+            "/fleet/visibility",
+            post(update_visibility).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/updates", get(updates_page))
         .route("/handled", get(handled_page))
         .route("/cves/{id}", get(cve_page))

@@ -252,7 +252,14 @@ pub(super) fn strip(
 }
 
 pub(super) fn navigation(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> String {
-    let mut names: Vec<_> = view.rows.iter().map(|r| r.name.as_str()).collect();
+    if view.is_hidden(row) {
+        return format!(
+            r#"<p class="note">{}Hidden from Fleet · <a href="{}#hidden-hosts">View hidden hosts</a></p>"#,
+            icon("eye-off", ""),
+            e(base.home())
+        );
+    }
+    let mut names: Vec<_> = view.visible_rows().map(|r| r.name.as_str()).collect();
     if names.len() < 2 {
         return String::new();
     }

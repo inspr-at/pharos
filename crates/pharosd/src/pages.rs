@@ -774,6 +774,18 @@ fn host_label(base: &PublicBasePath, row: &HostRow) -> String {
     )
 }
 
+fn fleet_label(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> String {
+    let label = host_label(base, row);
+    if view.hidden.is_none() {
+        return label;
+    }
+    format!(
+        r#"<span class="fleet-label">{label}<button class="hide-host" form="visibility" type="submit" name="hide" value="{name}" aria-label="Hide {name}" title="Hide {name} from Fleet">{}</button></span>"#,
+        icon("eye-off", "i16"),
+        name = e(&row.name)
+    )
+}
+
 fn row_class(row: &HostRow, selected: Option<usize>) -> &'static str {
     match selected {
         None => "",
@@ -846,7 +858,7 @@ fn fleet_row(
         r#"<tr{class} data-host="{search}"{hidden}><th scope="row" class="host">{label}<span class="role">{role}</span></th>{strip}<td>{os}</td><td>{kernel}</td><td class="contact"><span class="line {tone}">{contact_icon}{contact}</span><span class="sub">{source_icon}{source_text}</span></td><td>{address}</td><td class="{security_class}">{security}{note}</td></tr>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
-        label = host_label(base, row),
+        label = fleet_label(base, view, row),
         strip = if let Some(strip) = services {
             if strip.is_empty() {
                 format!("<td>{}</td>", none_mark())
@@ -906,7 +918,7 @@ fn phone_item(
         r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="haddress">{address}</span><span class="hcontact {tone}">{contact_icon}{contact}&nbsp;· {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
-        label = host_label(base, row),
+        label = fleet_label(base, view, row),
         // Keep metadata separators with the preceding word across platform fonts.
         meta = meta.join("&nbsp;· "),
         address = address_html(row),
@@ -951,7 +963,7 @@ pub(crate) fn fleet_counts(view: &FleetView) -> FleetCounts {
         unknown: 0,
         reboots: 0,
     };
-    for row in &view.rows {
+    for row in view.visible_rows() {
         let security = row.security(view);
         counts.affected += u32::from(security.affected() > 0);
         counts.unknown += u32::from(security.unknown > 0);
@@ -1063,6 +1075,14 @@ pub(super) struct FleetQuery {
 }
 
 fn fleet_query_href(base: &PublicBasePath, query: &FleetQuery, cve: Option<&str>) -> String {
+    e(&fleet_location(base, query, cve))
+}
+
+pub(super) fn fleet_location(
+    base: &PublicBasePath,
+    query: &FleetQuery,
+    cve: Option<&str>,
+) -> String {
     let mut params = Vec::new();
     if let Some(cve) = cve {
         params.push(format!("cve={}", path_part(cve)));
@@ -1074,10 +1094,10 @@ fn fleet_query_href(base: &PublicBasePath, query: &FleetQuery, cve: Option<&str>
         params.push(format!("q={}", path_part(&query.q)));
     }
     if params.is_empty() {
-        href(base, "/")
+        base.home().to_string()
     } else {
         // The mount's root has no trailing slash, so this is not a path under it.
-        e(&format!("{}?{}", base.home(), params.join("&")))
+        format!("{}?{}", base.home(), params.join("&"))
     }
 }
 
@@ -1423,6 +1443,81 @@ fn legend() -> String {
     )
 }
 
+fn hidden_hosts(
+    base: &PublicBasePath,
+    view: &FleetView,
+    query: &str,
+    selected: Option<usize>,
+) -> String {
+    let mut rows: Vec<_> = view.rows.iter().filter(|row| view.is_hidden(row)).collect();
+    if rows.is_empty() {
+        return String::new();
+    }
+    rows.sort_by_key(|row| &row.name);
+    let mut items = String::new();
+    let (mut critical, mut silent, mut online, mut services) = (0, 0, 0, 0);
+    for row in &rows {
+        if row.security(view).critical() {
+            critical += 1;
+        }
+        let check_services = hostdash::needs_attention(row, view.now);
+        services += usize::from(check_services);
+        if matches!(
+            row.contact.state,
+            ContactState::Online | ContactState::Reachable
+        ) {
+            online += 1;
+        } else {
+            silent += 1;
+        }
+        let _ = write!(
+            items,
+            r#"<li data-host="{}" class="{}"{}><div>{}<span class="role">{}</span></div><span class="{}">{} {}</span><div>{}{}</div><button form="visibility" type="submit" name="unhide" value="{name}" aria-label="Unhide {name}">{}Unhide</button></li>"#,
+            e(&row.search_text()),
+            row_class(row, selected),
+            hidden_attr(row, query),
+            host_label(base, row),
+            role_text(view, row, true),
+            tone_class(row.contact.tone),
+            icon(contact_icon(&row.contact), "i16"),
+            e(&contact_label(&row.contact)),
+            security_line(view, row),
+            if check_services {
+                r#"<span class="sub warn">Check services</span>"#
+            } else {
+                ""
+            },
+            icon("eye", "i16"),
+            name = e(&row.name)
+        );
+    }
+    let mut summary = String::new();
+    for (count, label, tone) in [
+        (critical, "with critical CVEs", "danger"),
+        (services, "with service alerts", "warn"),
+        (silent, "without contact", "muted"),
+        (online, "in contact", "ok"),
+    ] {
+        if count > 0 {
+            let _ = write!(summary, r#"<span class="{tone}">{count} {label}</span>"#);
+        }
+    }
+    let matched = rows.iter().any(|row| search_matches(row, query));
+    let state = if !matched {
+        " hidden"
+    } else if query.trim().is_empty() {
+        ""
+    } else {
+        " open"
+    };
+    format!(
+        r#"<details class="card hidden-hosts" data-host-group id="hidden-hosts"{state}><summary>{}<strong>Hidden hosts ({})</strong><span class="hidden-counts">{summary}</span>{}</summary><p>Hidden only for you. Monitoring and CVE checks continue.</p><ul>{items}</ul></details>"#,
+        icon("eye-off", ""),
+        rows.len(),
+        icon("chevron-down", "")
+    )
+}
+
 pub(super) fn render_fleet(
     base: &PublicBasePath,
     user: Option<&AuthUser>,
@@ -1460,19 +1555,16 @@ fn fleet_html(
         unknown,
         reboots,
     } = fleet_counts(view);
+    let visible = view.visible_rows().count();
     let metrics = format!(
         r##"<section class="metrics" aria-label="Fleet summary"><a class="host-jump" href="#hosts">{}<span class="sr">, jump to host list</span></a>{}{}{}</section>"##,
         metric(
             "",
             "server",
-            view.rows.len() as u32,
+            visible as u32,
             &format!(
                 "{}{}",
-                if view.rows.len() == 1 {
-                    "host"
-                } else {
-                    "hosts"
-                },
+                if visible == 1 { "host" } else { "hosts" },
                 icon("chevron-down", "")
             )
         ),
@@ -1530,8 +1622,7 @@ fn fleet_html(
             if let Some(data) = view.data.as_deref() {
                 for (index, section) in data.sections.iter().enumerate() {
                     let rows: Vec<&HostRow> = view
-                        .rows
-                        .iter()
+                        .visible_rows()
                         .filter(|row| row.section == Some(index))
                         .collect();
                     if rows.is_empty() {
@@ -1557,8 +1648,7 @@ fn fleet_html(
                 }
             }
             let unlisted: Vec<&HostRow> = view
-                .rows
-                .iter()
+                .visible_rows()
                 .filter(|row| row.declared.is_none())
                 .collect();
             if !unlisted.is_empty() {
@@ -1582,7 +1672,7 @@ fn fleet_html(
             }
         }
         Arrange::Attention | Arrange::Name => {
-            let mut rows: Vec<&HostRow> = view.rows.iter().collect();
+            let mut rows: Vec<&HostRow> = view.visible_rows().collect();
             if query.arrange == Arrange::Attention {
                 rows.sort_by_key(|row| {
                     let rank = row.attention_rank(view);
@@ -1603,7 +1693,11 @@ fn fleet_html(
                     view,
                     HostGroup {
                         icon: "server",
-                        title: "All hosts",
+                        title: if visible == view.rows.len() {
+                            "All hosts"
+                        } else {
+                            "Visible hosts"
+                        },
                         count_label: &count,
                         place: None,
                         right: group_summary(view, &rows),
@@ -1627,14 +1721,27 @@ fn fleet_html(
         )
     };
 
+    let preferences = if view.hidden.is_some() {
+        format!(
+            r#"<form id="visibility" action="{}" method="post" hidden>{keep_cve}<input type="hidden" name="arrange" value="{}"><input type="hidden" name="q" value="{}"></form>"#,
+            href(base, "/fleet/visibility"),
+            query.arrange.value(),
+            e(&query.q)
+        )
+    } else if user.is_some() {
+        r#"<p class="note">Host preferences unavailable. Showing all hosts.</p>"#.to_string()
+    } else {
+        String::new()
+    };
     let main = format!(
-        "{head}{notice}{metrics}{coverage}{watchlist}{tools}{groups}{no_hosts}{handled}{legend}",
+        "{head}{notice}{metrics}{coverage}{watchlist}{tools}{preferences}{groups}{no_hosts}{hidden}{handled}{legend}",
+        hidden = hidden_hosts(base, view, &query.q, selected),
         head = header(
             base,
             Header {
                 title: "Fleet",
                 back: false,
-                sub: "All hosts at a glance".to_string(),
+                sub: if visible == view.rows.len() { "All hosts at a glance" } else { "Visible hosts · Watchlist includes hidden hosts" }.to_string(),
                 meta: data_line(view),
             },
             view.now
@@ -2950,6 +3057,55 @@ mod tests {
         )
     }
 
+    #[test]
+    fn personal_visibility_keeps_evidence_and_handles_an_empty_active_fleet() {
+        let fleet = data(
+            serde_json::json!([kernel_cve("CVE-2000-0001", "6.18.56")]),
+            serde_json::json!([
+                listed("ares", serde_json::json!({})),
+                listed("zeus", serde_json::json!({}))
+            ]),
+        );
+        let mut view = view_of(
+            Some(fleet),
+            None,
+            vec![report("ares", "6.18.52", "6.18.52")],
+        );
+        let base = PublicBasePath::parse("/pharos").unwrap();
+        let user = AuthUser {
+            display_name: "Operator".into(),
+            operator_ref: String::new(),
+        };
+        assert_eq!(fleet_counts(&view).affected, 1);
+        assert!(!fleet_page(&view).contains("hide-host"));
+        view.hidden = Some(["ares".to_string(), "zeus".to_string()].into());
+        assert_eq!(fleet_counts(&view).affected, 0);
+        assert_eq!(fleet_counts(&view).unknown, 0);
+        assert!(view.row("ares").unwrap().security(&view).critical());
+        for arrange in [Arrange::Site, Arrange::Name, Arrange::Attention] {
+            let query = FleetQuery {
+                arrange,
+                ..Default::default()
+            };
+            let html = render_fleet(&base, Some(&user), &view, &query);
+            assert!(html.contains(r#"action="/pharos/fleet/visibility""#));
+            assert!(html.contains("Hidden hosts (2)"));
+            assert!(html.contains("1 with critical CVEs"));
+            assert!(html.contains("1 without contact") && html.contains("1 in contact"));
+            assert!(html.contains(r#"id="hidden-hosts"><summary>"#));
+            assert!(!html.contains(r#"class="fleet-table""#));
+            assert!(html.contains("Unhide ares") && html.contains("Unhide zeus"));
+            let query = FleetQuery {
+                q: "ares".into(),
+                ..query
+            };
+            assert!(render_fleet(&base, Some(&user), &view, &query)
+                .contains(r#"id="hidden-hosts" open"#));
+        }
+        let host = render_host(&base, Some(&user), &view, "ares").unwrap();
+        assert!(host.contains("/pharos#hidden-hosts") && !host.contains("data-choose-host"));
+    }
+
     fn fleet_page(view: &FleetView) -> String {
         render_fleet(&PublicBasePath::root(), None, view, &FleetQuery::default())
     }
@@ -3362,6 +3518,7 @@ mod tests {
             vec![report("hermes", "6.18.52", "6.18.52")],
         );
         let user = AuthUser {
+            operator_ref: String::new(),
             display_name: "operator".to_string(),
         };
         let base = PublicBasePath::root();
