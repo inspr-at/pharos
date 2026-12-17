@@ -1,5 +1,9 @@
 # Pharos Changelog
 
+## 261217205606.0.0 - 2026-12-17
+
+- Fleet: signed-in operators can hide a host from Fleet totals, groups and the host switcher, and unhide it from "Hidden hosts" or by search; the collapsed summary still flags hosts without contact, with service alerts or with critical CVEs. Monitoring, direct links, reports, the watchlist and machine APIs are unchanged. Stored per operator in `<PHAROS_DB>.visibility.json` (back it up with the store); older releases ignore the file (PHAROS-366).
+
 ## 261217095242.0.0 - 2026-12-17
 
 - Fleet layout: service groups keep together and balance across rows, each group carries a mark with a section tooltip, and service strips sit in a quiet inset panel; host navigation, the phone list and keyboard paths are improved. Metadata separators stay with the preceding word on every platform font (PHAROS-364).
