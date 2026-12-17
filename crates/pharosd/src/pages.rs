@@ -828,7 +828,7 @@ fn fleet_row(
     selected: Option<usize>,
     query: &str,
     with_site: bool,
-    services: bool,
+    services: Option<&str>,
 ) -> String {
     let security_class = if row.security(view).critical() {
         "security critical"
@@ -847,8 +847,7 @@ fn fleet_row(
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
         label = host_label(base, row),
-        strip = if services {
-            let strip = hostdash::strip(base, view, row);
+        strip = if let Some(strip) = services {
             if strip.is_empty() {
                 format!("<td>{}</td>", none_mark())
             } else {
@@ -877,6 +876,7 @@ fn phone_item(
     selected: Option<usize>,
     query: &str,
     with_site: bool,
+    strip: &str,
 ) -> String {
     let mut meta: Vec<String> = Vec::new();
     let role = role_text(view, row, with_site);
@@ -907,7 +907,6 @@ fn phone_item(
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
         label = host_label(base, row),
-        strip = hostdash::strip(base, view, row),
         // Keep metadata separators with the preceding word across platform fonts.
         meta = meta.join("&nbsp;· "),
         address = address_html(row),
@@ -983,6 +982,7 @@ fn host_group(
     group: HostGroup<'_>,
     selected: Option<usize>,
     query: &str,
+    compact: bool,
 ) -> String {
     let matching = group.rows.iter().any(|row| search_matches(row, query));
     let hidden = if matching { "" } else { " hidden" };
@@ -996,16 +996,30 @@ fn host_group(
     } else {
         (FLEET_COLUMNS, "")
     };
-    let rows: String = group
-        .rows
-        .iter()
-        .map(|row| fleet_row(base, view, row, selected, query, group.with_site, services))
-        .collect();
-    let items: String = group
-        .rows
-        .iter()
-        .map(|row| phone_item(base, view, row, selected, query, group.with_site))
-        .collect();
+    let mut rows = String::new();
+    let mut items = String::new();
+    for row in &group.rows {
+        // The table and phone list display the same report. Render it once.
+        let strip = hostdash::strip(base, view, row, compact);
+        rows.push_str(&fleet_row(
+            base,
+            view,
+            row,
+            selected,
+            query,
+            group.with_site,
+            services.then_some(&strip),
+        ));
+        items.push_str(&phone_item(
+            base,
+            view,
+            row,
+            selected,
+            query,
+            group.with_site,
+            &strip,
+        ));
+    }
     let title = e(group.title);
     format!(
         r#"<section class="card" data-host-group{hidden}><div class="card-head"><div class="site-title">{icon}<h2>{title}</h2><span class="count">{count}</span>{place}</div><span class="count">{right}</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="{title} hosts"><table class="fleet-table"><caption class="sr">{title} hosts and CVE status</caption>{columns}<thead><tr><th scope="col" class="host">Host</th>{services_header}<th scope="col">OS</th><th scope="col">Kernel</th><th scope="col">Contact</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>{rows}</tbody></table></div><ul class="hlist">{items}</ul></section>"#,
@@ -1415,6 +1429,24 @@ pub(super) fn render_fleet(
     view: &FleetView,
     query: &FleetQuery,
 ) -> String {
+    // Measure the entire response, including escaped CVE notes and both
+    // responsive layouts. Retry once without optional marks and hover text.
+    // If even the compact page exceeds 8 MiB, secure_response still rejects it.
+    let page = fleet_html(base, user, view, query, false);
+    if page.len() <= crate::MAX_RENDERED_RESPONSE_BYTES * 7 / 8 {
+        return page;
+    }
+    drop(page);
+    fleet_html(base, user, view, query, true)
+}
+
+fn fleet_html(
+    base: &PublicBasePath,
+    user: Option<&AuthUser>,
+    view: &FleetView,
+    query: &FleetQuery,
+    compact: bool,
+) -> String {
     let selected = query.cve.as_deref().and_then(|id| {
         let data = view.data.as_deref()?;
         view.watchlist
@@ -1520,6 +1552,7 @@ pub(super) fn render_fleet(
                         },
                         selected,
                         &query.q,
+                        compact,
                     ));
                 }
             }
@@ -1544,6 +1577,7 @@ pub(super) fn render_fleet(
                     },
                     selected,
                     &query.q,
+                    compact,
                 ));
             }
         }
@@ -1578,6 +1612,7 @@ pub(super) fn render_fleet(
                     },
                     selected,
                     &query.q,
+                    compact,
                 ));
             }
         }
@@ -2960,7 +2995,11 @@ mod tests {
 
     #[test]
     fn fleet_fits_response_limit_with_100_hosts_and_128_groups_each() {
-        for wide in [false, true] {
+        use pharos_core::HostdashState::{Fault, Muted, Ok, Running, Stopped, Unknown};
+        let states = [
+            Running, Ok, Stopped, Fault, Muted, Unknown, Running, Running,
+        ];
+        for (wide, long_notes) in [(false, false), (true, false), (false, true)] {
             let hosts = (0..100)
                 .map(|i| {
                     let host = format!("node-{i}");
@@ -2982,7 +3021,7 @@ mod tests {
                                 } else {
                                     format!("Service {j}")
                                 },
-                                state: pharos_core::HostdashState::Running,
+                                state: states[j % states.len()],
                             })
                             .collect(),
                     };
@@ -2991,10 +3030,55 @@ mod tests {
                     report
                 })
                 .collect();
-            let page = fleet_page(&view_of(None, None, hosts));
+            let note = "&".repeat(3000);
+            let fleet = long_notes.then(|| {
+                let declarations: Vec<_> = (0..100)
+                    .map(|i| listed(&format!("node-{i}"), serde_json::json!({
+                        "CVE-2000-0001": {"state":"unknown", "note":note, "last_verified":"2000-02-20T00:00:00Z"}
+                    })))
+                    .collect();
+                data(serde_json::json!([library_cve("CVE-2000-0001")]), declarations.into())
+            });
+            let view = view_of(fleet, None, hosts);
+            if long_notes {
+                let full = fleet_html(
+                    &PublicBasePath::root(),
+                    None,
+                    &view,
+                    &FleetQuery::default(),
+                    false,
+                );
+                assert!(
+                    full.len() > crate::MAX_RENDERED_RESPONSE_BYTES,
+                    "{} bytes",
+                    full.len()
+                );
+            }
+            let page = fleet_page(&view);
             assert_eq!(page.matches("data-service-light").count(), 2 * 100 * 128);
-            assert_eq!(page.matches("128 running").count(), 2 * 100);
-            if !wide {
+            for (state, per_host) in [
+                ("running", 48),
+                ("ok", 16),
+                ("stopped", 16),
+                ("fault", 16),
+                ("muted", 16),
+                ("unknown", 16),
+            ] {
+                assert_eq!(
+                    page.matches(&format!(r#"data-state="{state}""#)).count(),
+                    2 * 100 * per_host,
+                    "{state}"
+                );
+            }
+            assert_eq!(page.matches(r##"#services""##).count(), 2 * 100);
+            assert_eq!(page.matches("48 running").count(), 2 * 100);
+            if long_notes {
+                assert_eq!(page.matches(&e(&note)).count(), 2 * 100);
+            }
+            if wide || long_notes {
+                assert!(!page.contains(r#"<svg class="group-mark""#));
+                assert!(!page.contains("Service 127 ·"));
+            } else {
                 assert_eq!(
                     page.matches(r##"href="#i-group-network""##).count(),
                     2 * 100 * 128

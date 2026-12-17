@@ -163,7 +163,7 @@ tr.hl th, tr.hl td { background:var(--hl); }
 tr.hl th.host { background:color-mix(in srgb,var(--accent) 9%,var(--surface)); }
 tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-offset:3px; }
 .fl tr.dim *, .fl .hitem.dim * { color:var(--muted); }
-.fl tr.dim .icon, .fl .hitem.dim .icon { opacity:.6; }
+.fl :is(tr, .hitem).dim :is(.icon, .group-mark) { opacity:.6; }
 .fl tr.dim .stale, .fl .hitem.dim .stale { background:transparent; }
 .watch-head { display:flex; align-items:center; justify-content:space-between; gap:8px 12px; flex-wrap:wrap; margin-bottom:12px; }
 .watch-tools { display:flex; align-items:center; gap:8px 12px; min-height:44px; flex-wrap:wrap; color:var(--muted); font-size:12px; line-height:16px; }
