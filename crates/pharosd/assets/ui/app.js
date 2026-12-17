@@ -74,25 +74,43 @@
     }
 
     const input = document.querySelector("[data-service-search]");
+    const filter = () => {
+      const query = input.value.toLowerCase().trim();
+      for (const group of document.querySelectorAll(".service-group")) {
+        const heading = group.querySelector("h3").textContent.toLowerCase();
+        const rows = group.querySelectorAll(".service-row");
+        let visible = 0;
+        for (const row of rows) {
+          row.hidden = !heading.includes(query) && !row.textContent.toLowerCase().includes(query);
+          if (!row.hidden) visible++;
+        }
+        group.hidden = visible === 0;
+        group.querySelector("[data-service-count]").textContent =
+          visible === rows.length ? String(visible) : visible + " / " + rows.length;
+      }
+      document.querySelector("[data-no-services]").hidden = Boolean(document.querySelector(".service-group:not([hidden])"));
+    };
     if (input) {
       input.hidden = false;
-      input.addEventListener("input", () => {
-        const query = input.value.toLowerCase().trim();
-        for (const group of document.querySelectorAll(".service-group")) {
-          const heading = group.querySelector("h3").textContent.toLowerCase();
-          const rows = group.querySelectorAll(".service-row");
-          let visible = 0;
-          for (const row of rows) {
-            row.hidden = !heading.includes(query) && !row.textContent.toLowerCase().includes(query);
-            if (!row.hidden) visible++;
-          }
-          group.hidden = visible === 0;
-          group.querySelector("[data-service-count]").textContent =
-            visible === rows.length ? String(visible) : visible + " / " + rows.length;
-        }
-        document.querySelector("[data-no-services]").hidden = Boolean(document.querySelector(".service-group:not([hidden])"));
-      });
+      input.addEventListener("input", filter);
     }
+
+    // The same note the server draws for a report that has already expired.
+    const expired = () => {
+      const svg = "http://www.w3.org/2000/svg";
+      const icon = document.createElementNS(svg, "svg");
+      const attributes = {
+        class: "icon", fill: "none", stroke: "currentColor", "stroke-width": "2",
+        "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
+      };
+      for (const [name, value] of Object.entries(attributes)) icon.setAttribute(name, value);
+      icon.append(document.createElementNS(svg, "use"));
+      icon.firstChild.setAttribute("href", "#i-stale");
+      const note = document.createElement("span");
+      note.className = "service-expired";
+      note.append(icon, "Service report expired");
+      return note;
+    };
 
     // Derive the remaining lifetime from server time. Do not rely on the
     // normal page refresh: it pauses while typing or when the tab is hidden.
@@ -102,16 +120,28 @@
       if (remaining > 0) expiry.set(block, performance.timeOrigin + remaining * 1000);
     }
     const expire = () => {
+      let changed = false;
       for (const [block, deadline] of expiry) {
         if (Date.now() < deadline) continue;
-        block.querySelector("[data-service-summary]").textContent = "Service report expired";
+        const summary = block.querySelector("[data-service-summary]");
+        // The note is shorter than the counts it replaces, and a search may
+        // lose its matches. Hold both places, so an expiry moves nothing.
+        const held = input?.value ? [summary.parentElement, block] : [summary.parentElement];
+        const heights = held.map((part) => part.getBoundingClientRect().height);
+        held.forEach((part, i) => (part.style.minHeight = heights[i] + "px"));
+        summary.replaceChildren(expired());
+        block.dataset.serviceExpired = "";
         for (const light of block.querySelectorAll("[data-service-light]")) {
           light.dataset.state = "unknown";
           light.removeAttribute("title");
         }
         for (const state of block.querySelectorAll(".service-state")) state.textContent = "Unknown";
         expiry.delete(block);
+        changed = true;
       }
+      // A search may have matched a state that no longer stands. Apply it
+      // again without touching the field, its focus or its place.
+      if (changed && input) filter();
     };
     if (expiry.size) {
       expire();

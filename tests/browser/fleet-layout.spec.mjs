@@ -65,6 +65,13 @@ function measure(groups) {
       index += size;
     }
     const lines = [...rows.values()];
+    // Section marks are decoration: they join the lights only in a strip with
+    // room for both, and only where there are several groups to tell apart.
+    const marks = [...strip.querySelectorAll(".group-mark")].filter(visible).map((el) => el.getBoundingClientRect());
+    if (marks.length !== (box.width >= 285 && sizes.length > 1 ? sizes.length : 0) ||
+        marks.some((m) => m.left < box.left - 1 || lights.some((r) =>
+          m.left < r.right && r.left < m.right && m.top < r.bottom && r.top < m.bottom)))
+      problems.push(name + " section marks crowd the lights");
     if (lights.length !== index) problems.push(name + " missing lights");
     if (split.length) problems.push(name + " split " + split.join("/"));
     if (lines.length > 1 && lines.includes(1)) problems.push(name + " orphan");
@@ -72,7 +79,80 @@ function measure(groups) {
       problems.push("unnecessary wrap in 19-light strip");
     results.push({ name, lines, height: Math.round(host.getBoundingClientRect().height) });
   }
+  const shown = (name, selector) =>
+    [...document.querySelectorAll('[data-host^="' + name + ' "] ' + selector)].find(visible);
+  const words = (el) => el.innerText.replace(/\s+/g, " ").trim();
+  // Where the first letter of an element sits.
+  const edge = (el) => {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node && !node.data.trim()) node = walker.nextNode();
+    const start = node.data.search(/\S/);
+    range.setStart(node, start);
+    range.setEnd(node, start + 1);
+    return range.getBoundingClientRect();
+  };
+  // No light is told by colour alone: each state has a shape of its own.
+  const shape = (el) => {
+    const style = getComputedStyle(el);
+    return [style.borderTopLeftRadius, style.clipPath, style.backgroundImage === "none"].join(" ");
+  };
+  const shapes = new Map();
+  for (const el of document.querySelectorAll("[data-host-group] [data-service-light]"))
+    if (visible(el)) shapes.set(el.dataset.state, shape(el));
+  if (new Set(["running", "fault", "muted", "unknown"].map((state) => shapes.get(state))).size !== 4)
+    problems.push("lights differ by colour alone");
+  // An exception leads its summary, named and with its light's shape. A quiet host says only its total.
+  for (const [name, lead, state] of [["demeter", "1 failed: Uptime", "fault"], ["athena", "1 muted: Updates", "muted"]]) {
+    const alerts = shown(name, "[data-service-summary] .service-alerts");
+    const totals = shown(name, "[data-service-summary] .service-totals");
+    const mark = alerts?.querySelector(".service-light");
+    if (!alerts || !totals || words(alerts) !== lead || shape(mark) !== shapes.get(state) ||
+        edge(alerts).top > edge(totals).top || (edge(alerts).top === edge(totals).top && edge(alerts).left > edge(totals).left))
+      problems.push(name + " exception does not lead");
+  }
+  if (words(shown("ares", "[data-service-summary]")) !== "19 running") problems.push("a quiet summary is not quiet");
+  // Security: the verdict first and alone, then one fact a line on the verdict's own edge.
+  const verdict = shown("ares", ".security-line");
+  const notes = [...shown("ares", ".security-notes").querySelectorAll(".update-state")];
+  if (words(verdict) !== "1 critical 1 medium" ||
+      notes.map(words).join(" / ") !== "1 can't check / 12 commits behind / Updated 74 d ago")
+    problems.push("verdict and evidence are not set apart");
+  const stacked = getComputedStyle(notes[0].parentElement).display === "grid";
+  if (notes.some((note, i) => edge(note).top < verdict.getBoundingClientRect().bottom - 1 ||
+      (stacked && (Math.abs(edge(note).left - edge(verdict).left) > 0.5 ||
+        (i > 0 && edge(note).top < notes[i - 1].getBoundingClientRect().bottom - 1)))))
+    problems.push("evidence is off the verdict's edge");
+  for (const el of document.querySelectorAll("[data-host-group] .security-part")) {
+    const style = getComputedStyle(el);
+    if (visible(el) && (parseFloat(style.borderRadius) || style.backgroundColor !== "rgba(0, 0, 0, 0)")) {
+      problems.push("severity styled as a pill");
+      break;
+    }
+  }
   return { results, problems };
+}
+
+// The same scan as above for one selector, to run under any font.
+function leadingSeparators(selector) {
+  const found = [];
+  const range = document.createRange();
+  for (const el of document.querySelectorAll(selector)) {
+    if (!el.getClientRects().length || !el.textContent.includes("·")) continue;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let last;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const part of node.data.matchAll(/[^\s·]+|·/g)) {
+        range.setStart(node, part.index);
+        range.setEnd(node, part.index + part[0].length);
+        const rects = [...range.getClientRects()];
+        if (!rects.length) continue;
+        if (part[0] === "·" && (!last || rects[0].top >= last.bottom - 1)) found.push(el.innerText);
+        last = rects.at(-1);
+      }
+    }
+  }
+  return found;
 }
 
 function measureBoard(board, sizes) {
@@ -94,6 +174,16 @@ function measureBoard(board, sizes) {
       break;
     }
   }
+  // A heading repeats its group's mark from the page's own sprite, hidden from a screen reader.
+  if (headings.some((el) => {
+    const mark = el.querySelector("svg.group-mark");
+    return !mark?.getClientRects().length || mark.getAttribute("aria-hidden") !== "true" ||
+      !document.querySelector("symbol" + mark.querySelector("use").getAttribute("href"));
+  })) problems.push("heading without its section mark");
+  // The search is anchored: level with the summary beside it, or above it.
+  const search = board.querySelector(".board-search").getBoundingClientRect();
+  const status = board.querySelector(".service-status").getBoundingClientRect();
+  if (Math.abs(search.top - status.top) > 1 && search.bottom > status.top + 1) problems.push("search is not anchored");
   return problems;
 }
 
@@ -154,4 +244,46 @@ test("Fleet service layout across themes, widths and service counts", async ({ p
   if (out) fs.writeFileSync(path.join(out, "metrics.json"), JSON.stringify(report, null, 2));
   expect(report.filter((r) => r.problems.length).map(({ theme, width, problems }) =>
     [theme, width, problems])).toEqual([]);
+});
+
+// A separator is bound when no line can break before it: a no-break space
+// precedes it, or it shares one unbreakable box with the word before it.
+function unboundSeparators(selector) {
+  const found = [];
+  for (const el of document.querySelectorAll(selector)) {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      for (const dot of node.data.matchAll(/·/g)) {
+        const before = node.data.slice(0, dot.index);
+        const style = getComputedStyle(node.parentElement);
+        const unbreakable = style.whiteSpace === "nowrap" || style.textWrapMode === "nowrap";
+        if (!before.endsWith("\u00a0") && !(unbreakable && /\S\s?$/.test(before))) found.push(el.textContent);
+      }
+    }
+  }
+  return found;
+}
+
+// Linux and macOS set type to different widths, so a line may break anywhere.
+// A separator is bound to the words before it and must never start a line.
+test("No separator starts a line in the service and security cells, whatever the font", async ({ page }, info) => {
+  test.skip(info.project.name !== "chromium-desktop", "One sweep includes phone and desktop sizes");
+  test.setTimeout(90000);
+  await page.route("**/assets/ui/app.css", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()) + "\n.fl, .fl * { font-family:monospace !important; }" });
+  });
+  const mine = "[data-service-summary], .security-notes .update-state, .board-cves, .service-status p";
+  const found = [];
+  for (const route of ["/", "/hosts/demeter"]) {
+    await page.goto(origin + route);
+    expect(await page.locator("[data-service-summary]").first().evaluate((el) => getComputedStyle(el).fontFamily)).toBe("monospace");
+    expect(await page.evaluate(unboundSeparators, mine)).toEqual([]);
+    // Every 23 px, and the width at which a separator once led the summary line.
+    for (const width of [901, ...Array.from({ length: 70 }, (_, i) => 320 + 23 * i)]) {
+      await page.setViewportSize({ width, height: 1000 });
+      found.push(...(await page.evaluate(leadingSeparators, mine)).map((text) => [route, width, text]));
+    }
+  }
+  expect(found).toEqual([]);
 });

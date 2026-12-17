@@ -73,6 +73,29 @@ function board(host, generated, rows) {
   };
 }
 
+// One service in every state, in board order.
+const mixedServices = [
+  ["Network & routing", "Resolver", "running"],
+  ["Network & routing", "Web proxy", "fault"],
+  ["Maintenance", "Nightly backup", "ok"],
+  ["Maintenance", "Importer", "stopped"],
+  ["Monitoring", "Audio", "muted"],
+  ["Monitoring", "Recorder", "unknown"],
+  // Exercise wrapping of both a full light strip and an unbroken label.
+  ["Monitoring", "RegionalServiceObservationAndReportingCoordinator", "running"],
+  ...Array.from({ length: 33 }, (_, i) => ["Workers", "Worker " + (i + 1), "running"]),
+];
+
+/** A store whose one service report is new at `now`. The suite's shared
+ *  fixtures age while it runs, so a test of expiry writes its own. */
+export function freshReports(now) {
+  return [{
+    ...report(now, { name: "demeter", role: "Server", seen: 0, kernel: FIXED }),
+    report_version: 8,
+    hostdash: board("demeter", now, mixedServices),
+  }];
+}
+
 function reports(now) {
   return [
     report(now, { name: "ares", role: "Server", seen: 2 * MINUTE, kernel: VULNERABLE, behind: 12, age: 74 }),
@@ -84,17 +107,7 @@ function reports(now) {
     {
       ...report(now, { name: "demeter", role: "Server", seen: MINUTE, kernel: FIXED }),
       report_version: 8,
-      hostdash: board("demeter", now - MINUTE, [
-        ["Network & routing", "Resolver", "running"],
-        ["Network & routing", "Web proxy", "fault"],
-        ["Maintenance", "Nightly backup", "ok"],
-        ["Maintenance", "Importer", "stopped"],
-        ["Monitoring", "Audio", "muted"],
-        ["Monitoring", "Recorder", "unknown"],
-        // Exercise wrapping of both a full light strip and an unbroken label.
-        ["Monitoring", "RegionalServiceObservationAndReportingCoordinator", "running"],
-        ...Array.from({ length: 33 }, (_, i) => ["Workers", "Worker " + (i + 1), "running"]),
-      ]),
+      hostdash: board("demeter", now - MINUTE, mixedServices),
     },
     report(now, { name: "hermes", role: "Server", seen: 3 * HOUR, kernel: FIXED }),
     report(now, { name: "hades", role: "Server", seen: 2 * DAY, kernel: VULNERABLE, age: 74 }),

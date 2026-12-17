@@ -123,25 +123,26 @@ th.host { position:sticky; left:0; z-index:1; background:var(--surface); }
 .sub .icon, .line .icon { width:14px; height:14px; margin-right:4px; }
 .line { display:block; }
 .contact .line .icon { width:16px; height:16px; margin-right:5px; }
-.security-line { display:flex; flex-wrap:wrap; align-items:center; gap:4px 7px; }
-.security-part {
-  display:inline-flex; align-items:center; gap:5px; font-size:12px; line-height:17px;
-  min-width:0; text-wrap:pretty;
-}
-.security-part .icon { width:15px; height:15px; }
-.security-part[class*="sev-"] {
-  padding:2px 7px; border-radius:6px; font-weight:650;
-  background:color-mix(in srgb,currentColor 9%,transparent);
-}
-.security-part.sev-critical { background:var(--danger-bg); }
-.security-part.sev-high { background:var(--warn-bg); }
+/* Security. The verdict leads in one line. Open checks, due updates and
+   freshness follow as quiet lines, their marks in one gutter so the text of
+   every line starts on the same edge. */
+.security-line, .update-state { display:block; position:relative; padding-left:21px; text-wrap:pretty; }
+.security-line { font-size:13px; line-height:18px; }
+.security-part { display:inline; margin-right:9px; font-weight:650; }
+.security-part[class*="sev-"] { white-space:nowrap; }
+.security-line.clear .security-part { font-weight:400; color:var(--ink-2); }
+.security-line.unverified .security-part { font-weight:500; }
+.security-line .icon, .update-state > .icon { position:absolute; left:0; top:1.5px; width:15px; height:15px; margin:0; }
 .sevc { color:var(--ink-2); white-space:nowrap; }
 .sevc.sev-critical { color:var(--sev-critical); font-weight:700; }
 .sevc.sev-high { color:var(--sev-high); font-weight:700; }
-.update-state { display:block; margin-top:3px; font-size:12px; line-height:16px; color:var(--muted); }
-.update-state .icon { width:14px; height:14px; margin-right:4px; }
-:is(.security,.hsec).critical .update-state { color:var(--ink-2); }
-.update-state.warn, :is(.security,.hsec).critical .update-state.warn { color:var(--warn); }
+.security-notes { display:grid; gap:2px; margin-top:4px; }
+.update-state { font-size:12px; line-height:16px; color:var(--muted); }
+.update-state > .icon { top:1px; left:.5px; width:14px; height:14px; }
+.update-state.pending { color:var(--ink-2); }
+.update-state.due { font-weight:600; }
+.update-state.warn { color:var(--warn); }
+.update-state .stale { margin-left:1px; }
 .stale { display:inline-flex; align-items:center; gap:3px; margin-left:6px; padding:0 7px; border-radius:999px; background:var(--warn-bg); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--stale) 26%,transparent); color:var(--warn); font-size:11px; line-height:18px; font-weight:700; white-space:nowrap; vertical-align:middle; }
 .stale .icon { width:12px; height:12px; margin:0; }
 tr.hl th, tr.hl td { background:var(--hl); }
@@ -149,7 +150,6 @@ tr.hl th.host { background:color-mix(in srgb,var(--accent) 9%,var(--surface)); }
 tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-offset:3px; }
 .fl tr.dim *, .fl .hitem.dim * { color:var(--muted); }
 .fl tr.dim .icon, .fl .hitem.dim .icon { opacity:.6; }
-.fl :is(tr,.hitem).dim .security-part { background:transparent; }
 .fl tr.dim .stale, .fl .hitem.dim .stale { background:transparent; }
 .watch-head { display:flex; align-items:center; justify-content:space-between; gap:8px 12px; flex-wrap:wrap; margin-bottom:12px; }
 .watch-tools { display:flex; align-items:center; gap:8px 12px; min-height:44px; flex-wrap:wrap; color:var(--muted); font-size:12px; line-height:16px; }
@@ -326,11 +326,11 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 .fleet-table .mono { font-size:12px; }
 .fleet-table .role { margin-left:34px; }
 .fleet-table .contact .line { text-wrap:balance; }
-.fleet-table .update-state, .hitem .update-state { margin-top:5px; text-wrap:balance; }
+/* One top line per row: each cell starts level with the host name. */
+.fl .fleet-table tbody :is(td,th) { vertical-align:top; padding-block:10px; }
+.fl .fleet-table tbody td { padding-top:14px; }
 .fleet-table tr:is(:hover,:focus-within):not(.hl) > * { background:var(--raised); }
 .fleet-table tr:is(:hover,:focus-within) a.hostname { color:var(--link); }
-.fl [data-service-summary] { font-weight:550; }
-[data-service-summary] > span { white-space:nowrap; }
 .fl [data-host-group] a.hostname { text-underline-offset:4px; }
 .fl [data-host-group] a.hostname:hover { text-decoration-color:currentColor; }
 .haddress { display:none; }
@@ -367,49 +367,87 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 }
 
 /* HostDash. Service health stays separate from contact and patch status. */
+[data-host-group] { container-name:hosts; }
 .fl a.service-strip {
-  display:block; border-radius:6px; color:var(--ink-2); text-decoration:none;
-  font:500 12px/16px var(--sans); white-space:normal;
+  display:block; container:strip / inline-size; border-radius:6px; color:var(--ink-2);
+  text-decoration:none; font:500 12px/16px var(--sans); white-space:normal;
 }
 .fl a.service-strip:hover { color:var(--link); }
-.service-strip:hover [data-service-summary] { text-decoration:underline; }
-/* Keep groups intact. Only a group wider than the tray may wrap within
-   itself. Inline boxes let the browser balance rows without measuring JS. */
+.service-strip:hover .service-summary { text-decoration:underline; }
+/* Keep groups intact. Only a group wider than the cell may wrap within
+   itself. Inline boxes let the browser balance rows without measuring JS.
+   The space between two groups has no glyph at this font size, so the gap
+   is exactly the word spacing in any font, and it folds away at a line end. */
 .lights {
-  display:block; width:fit-content; max-width:100%; margin:0 0 3px;
-  font-size:0; line-height:0; text-wrap:balance;
+  display:block; width:fit-content; max-width:100%;
+  font-size:0; line-height:0; word-spacing:7px; text-wrap:balance;
 }
 .light-group {
-  display:inline-block; max-width:calc(100% - 4px); vertical-align:top;
-  margin:2px; padding:2px 3px; border-radius:6px; text-wrap:balance;
-  background:color-mix(in srgb,var(--line) 32%,var(--raised));
-  box-shadow:inset 0 1px 2px var(--line-2);
+  display:inline-block; position:relative; max-width:100%; vertical-align:top;
+  word-spacing:0; text-wrap:balance;
 }
+/* Section marks join the lights only where a strip has room for both, and
+   only to tell several groups apart. Narrower strips keep the room for lights. */
+.group-mark { color:var(--muted); }
+.lights .group-mark { display:none; }
+@container strip (width >= 285px) {
+  .lights:not(:has(.light-group:only-child)) { word-spacing:5px; }
+  .lights:not(:has(.light-group:only-child)) .light-group { padding-left:13px; }
+  .lights:not(:has(.light-group:only-child)) .group-mark {
+    display:block; position:absolute; left:0; top:1.5px; width:10px; height:10px; stroke-width:2.4;
+  }
+}
+/* One shape per state, so no light is told by colour alone: lit and round is
+   running, a square has failed, a bar is muted and an empty ring has no evidence. */
 .service-light {
-  --bulb:var(--wait);
+  --bulb:var(--wait); --rim:#001c2724;
   display:inline-block; flex:none; width:10px; height:10px; border-radius:50%;
-  background:radial-gradient(circle at 43% 27%,#fff9,transparent 49%),var(--bulb);
-  box-shadow:inset 0 0 0 1px #001c272b,inset 0 -2px 3px #001c2726,
-    0 0 5px color-mix(in srgb,var(--bulb) 28%,transparent);
+  background:radial-gradient(circle at 36% 30%,#ffffff75,transparent 56%),var(--bulb);
+  box-shadow:inset 0 0 0 1px var(--rim);
 }
-.lights .service-light { width:9px; height:9px; margin:2px 1px; vertical-align:top; }
+.lights .service-light { width:9px; height:9px; margin:2px 2px 2px 0; vertical-align:top; }
+/* In the table the first row of lights sits on the line of the host's name. */
+.fleet-table .lights { margin-top:2px; }
 /* Compact the gutters in the narrow desktop table, keeping the bulbs at 9px. */
-@container (950px <= width < 1220px) {
-  .fleet-table .light-group { margin-inline:1px; padding-inline:2px; }
-  .fleet-table .lights .service-light { margin-inline:.75px; }
+@container hosts (950px <= width < 1220px) {
+  .fleet-table .lights { word-spacing:6px; }
+  .fleet-table .lights .service-light { margin-right:1.5px; }
 }
-.service-light[data-state="running"], .service-light[data-state="ok"] { --bulb:#24b879; }
-.service-light[data-state="stopped"], .service-light[data-state="fault"] { --bulb:#f14742; }
-.service-light[data-state="muted"] { --bulb:var(--sun); }
-.service-light[data-state="unknown"] { opacity:.64; box-shadow:inset 0 1px 3px #0003; }
-.fl[data-theme="dark"] .light-group { background:#0d1b25; box-shadow:inset 0 1px 3px #0005,0 1px 0 #ffffff0f; }
-.fl[data-theme="dark"] .service-light:is([data-state="running"],[data-state="ok"]) { --bulb:#4dd99c; }
+.service-light:is([data-state="running"],[data-state="ok"],[data-mark="running"]) { --bulb:#1ea56c; }
+.service-light:is([data-state="stopped"],[data-state="fault"],[data-mark="fault"]) { --bulb:#e5423d; border-radius:2px; }
+.service-light:is([data-state="muted"],[data-mark="muted"]) { --bulb:#c98410; border-radius:0; clip-path:inset(27% 0 round 2px); }
+.service-light:is([data-state="unknown"],[data-mark="unknown"]) { background:none; box-shadow:inset 0 0 0 1.5px var(--wait); }
+.fl[data-theme="dark"] .service-light { --rim:#00121c40; }
+.fl[data-theme="dark"] .service-light:is([data-state="running"],[data-state="ok"],[data-mark="running"]) { --bulb:#4dd99c; }
+.fl[data-theme="dark"] .service-light:is([data-state="stopped"],[data-state="fault"],[data-mark="fault"]) { --bulb:#f8645d; }
+.fl[data-theme="dark"] .service-light:is([data-state="muted"],[data-mark="muted"]) { --bulb:var(--sun); }
+/* What the lights add up to: exceptions first, each with its light's shape,
+   then the quiet totals. */
+.service-summary { display:block; }
+.service-strip .service-summary { margin-top:1px; }
+.service-alerts { display:block; color:var(--ink); font-weight:650; }
+.service-alert { margin-right:10px; }
+.service-tally { white-space:nowrap; }
+.service-alert .service-light { width:8px; height:8px; margin-right:6px; }
+.service-named { color:var(--ink-2); font-weight:500; overflow-wrap:anywhere; }
+.service-totals { display:block; color:var(--muted); font-weight:450; }
+.service-totals > span { white-space:nowrap; }
+.service-expired { color:var(--warn); font-weight:600; }
+.service-expired .icon, .service-absent .icon { width:14px; height:14px; margin:-2px 5px 0 0; }
+.fl .service-absent { color:var(--ink-2); }
+.legend .service-light { margin:0 3px; }
+/* A phone card reads top to bottom, so the totals and the evidence run on. */
+@container hosts (width < 560px) {
+  .hitem .service-alerts { display:inline; }
+  .hitem .service-totals { display:inline-block; }
+  .hitem .security-notes { display:flex; flex-wrap:wrap; gap:2px 14px; }
+}
 .host-switch { display:flex; gap:6px; align-items:center; margin-bottom:18px; }
 .host-switch a, .host-switch select, .service-bar input {
   height:44px; min-width:0; border:1px solid var(--line-2);
   border-radius:11px; background:var(--surface); color:var(--ink); font:inherit;
 }
-.fl .host-switch a { display:grid; place-items:center; flex:0 0 44px; text-decoration:none; font-size:21px; }
+.fl .host-switch a { display:grid; place-items:center; flex:0 0 44px; text-decoration:none; }
 .host-switch select { padding:0 12px; width:16rem; font:600 15px var(--mono); cursor:pointer; }
 .fl .host-switch a:hover, .host-switch select:hover { background:var(--nav-sel-bg); border-color:var(--link); }
 .fl .service-board {
@@ -417,43 +455,63 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 }
 .service-board .card-head { margin:0 0 12px; }
 .fl .board-cves { font-size:13px; font-weight:550; margin-right:auto; text-underline-offset:3px; }
+.board-cves > span, .service-status p > span { white-space:nowrap; }
 .fl .service-board .textlink {
   padding:0 12px; gap:6px; background:var(--raised); border:1px solid var(--line);
   border-radius:10px; text-decoration:none;
 }
+.service-board .textlink .icon { width:15px; height:15px; }
 .fl .service-board .textlink:hover { background:var(--nav-sel-bg); border-color:var(--link); }
+/* The search keeps its place: it sits first, and what the report says wraps
+   beside or below it, so neither a long summary nor an expiry can move it. */
 .service-bar {
-  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
-  gap:12px; padding:14px 0 18px; border-top:1px solid var(--line);
+  display:grid; grid-template-columns:minmax(0,1fr) 16rem; align-items:start;
+  gap:12px 20px; padding:14px 0 20px; border-top:1px solid var(--line);
 }
-.service-bar p { margin:2px 0 0; color:var(--muted); font-size:12px; }
-.board-search { display:flex; position:relative; align-items:center; width:16rem; max-width:100%; }
+.service-bar:has(.board-search [hidden]) { grid-template-columns:minmax(0,1fr); }
+.service-status { grid-area:1 / 1; min-width:0; font-size:13px; line-height:18px; }
+.service-status .service-summary { font-weight:550; }
+.service-status .service-alerts { display:inline; }
+.service-status .service-totals { display:inline-block; color:var(--ink-2); font-weight:500; }
+.service-status .service-alert .service-light { width:9px; height:9px; }
+.service-bar p { margin:3px 0 0; color:var(--muted); font-size:12px; line-height:16px; }
+.board-search { grid-area:1 / 2; display:flex; position:relative; align-items:center; }
 .board-search:has([hidden]) { display:none; }
 .board-search .icon { position:absolute; left:12px; width:16px; color:var(--muted); pointer-events:none; }
 .service-bar input { background:var(--soft); padding:0 12px 0 36px; width:100%; }
 .service-bar input::placeholder { color:var(--muted); opacity:1; }
 .service-groups {
-  display:grid; gap:14px; align-items:start;
+  display:grid; gap:20px 28px; align-items:start;
   grid-template-columns:repeat(auto-fit,minmax(min(100%,15.5rem),1fr));
 }
-.service-group { border:1px solid var(--line); border-radius:12px; }
+/* A group is a ruled list under its heading, not a box inside the card. */
 .service-heading {
-  display:flex; align-items:center; justify-content:space-between; gap:8px;
-  min-height:42px; padding:9px 13px; background:var(--raised);
-  border-radius:12px 12px 0 0; border-bottom:1px solid var(--line);
+  display:flex; align-items:center; gap:9px;
+  min-height:42px; padding:8px; border-bottom:1px solid var(--line-2);
 }
-.service-heading h3 { margin:0; font-size:14px; font-weight:650; overflow-wrap:anywhere; }
-.service-heading span { font:500 12px/18px var(--mono); color:var(--muted); white-space:nowrap; }
-.service-group ul { list-style:none; margin:0; padding:2px 13px; }
+.service-heading .group-mark { width:16px; height:16px; }
+.service-heading h3 { flex:1; margin:0; min-width:0; font-size:14px; line-height:18px; font-weight:650; overflow-wrap:anywhere; }
+/* Marks and counts only: the summary above the groups spells the words out. */
+.service-heading .service-alerts { display:flex; gap:9px; font-size:12px; line-height:18px; white-space:nowrap; }
+.service-heading .service-alert { display:inline-flex; align-items:center; margin:0; }
+.service-heading .service-alert .service-light { margin-right:5px; }
+/* Stale counts leave with the report, and their room stays so nothing shifts. */
+[data-service-expired] [data-service-alerts] { visibility:hidden; }
+.service-heading [data-service-count] { min-width:1.5em; text-align:right; font:500 12px/18px var(--mono); color:var(--muted); white-space:nowrap; }
+.service-group ul { list-style:none; margin:0; padding:0; }
 .service-row {
-  display:grid; grid-template-columns:10px minmax(0,1fr) auto; gap:9px;
-  min-height:43px; align-items:center; padding:7px 0;
-  font-weight:550; font-size:13px; overflow-wrap:anywhere;
+  display:grid; grid-template-columns:10px minmax(0,1fr) auto; gap:10px;
+  min-height:40px; align-items:center; padding:6px 8px;
+  font-weight:550; font-size:13px; line-height:18px; overflow-wrap:anywhere;
 }
 .service-row:not([hidden]) ~ .service-row { border-top:1px solid var(--line); }
-.service-state { color:var(--ink-2); font:400 12px/17px var(--sans); }
+.service-state { color:var(--muted); font:400 12px/17px var(--sans); }
+/* A full tint finds the row; its light and its word say why. */
+.service-row:has([data-state="fault"],[data-state="stopped"]) { background:color-mix(in srgb,var(--down) 9%,transparent); }
 .service-row:has([data-state="fault"],[data-state="stopped"]) .service-state { color:var(--danger); font-weight:650; }
-.service-row:has([data-state="muted"]) .service-state { color:var(--warn); }
+.service-row:has([data-state="muted"]) { background:color-mix(in srgb,var(--sun) 11%,transparent); }
+.service-row:has([data-state="muted"]) .service-state { color:var(--warn); font-weight:600; }
+.service-row:has([data-state="unknown"]) .service-state { color:var(--ink-2); }
 @media (max-width:600px) {
   .host-switch select { flex:1; }
 }
@@ -461,11 +519,13 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   .service-board .card-head { display:grid; grid-template-columns:1fr auto; gap:4px 8px; }
   .service-board .textlink { grid-column:2; grid-row:1; }
   .board-cves { grid-column:1/-1; }
-  .board-search { width:100%; }
+  .service-bar { grid-template-columns:minmax(0,1fr); }
+  .board-search { grid-area:1 / 1; }
+  .service-status { grid-area:2 / 1; }
 }
 @container (510px <= width < 1034px) {
   .service-groups:has(> :nth-child(4):last-child) { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
 .service-group:has(li:nth-child(13)) { grid-column:1/-1; }
-.service-group:has(li:nth-child(13)) ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); column-gap:22px; }
+.service-group:has(li:nth-child(13)) ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); column-gap:38px; }
 .service-group:has(li:nth-child(13)) .service-row { border:0; }

@@ -221,12 +221,20 @@ and `state` (`running`, `ok`, `stopped`, `fault`, `muted` or `unknown`). A
 successful last run is distinct from a running process. Only host observations
 belong here. Exclude URLs, raw checks, browser reachability and credentials.
 
-Fleet shows service lights beside the existing watchlist results. Select a
-host or its lights to see the grouped services. Use the host picker or left
-and right arrows to switch hosts. Service evidence expires after five minutes
-or when the heartbeat loses contact, whichever comes first. Failed, stopped,
-unknown or expired services count toward **Needs attention**. Watched CVEs
-come from the existing fleet data feed, independently of service health.
+Fleet shows service lights beside the existing watchlist results. A light's
+shape repeats its state, so none is told by colour alone: round is running or
+last run OK, a square has failed or stopped, a bar is muted and an empty ring
+is unknown or expired. Exceptions lead the line under the lights, and a lone
+one is named. Where a strip has room, a small mark stands before each group
+and returns in that group's heading on the host page. The mark follows
+familiar words in the group's name, never its state, and an unfamiliar name
+gets a neutral one.
+
+Select a host or its lights to see the grouped services. Use the host picker
+or left and right arrows to switch hosts. Service evidence expires after five
+minutes or when the heartbeat loses contact, whichever comes first. Failed,
+stopped, unknown or expired services count toward **Needs attention**. Watched
+CVEs come from the existing fleet data feed, independently of service health.
 
 For optional **Open locally** links configure `PHAROS_HOSTDASH_LINKS` on the
 server with a JSON map such as `{"node-a":"https://board.example.test/"}`.
