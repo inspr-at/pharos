@@ -81,7 +81,12 @@ fn group_mark(group: &str) -> &'static str {
         ("package", "delivery deploy deployment deployments build builds release releases pipeline pipelines"),
         ("group-security", "security auth identity secrets access firewall sicherheit"),
         ("group-media", "media audio video music streaming photos medien"),
-        ("group-home", "home automation smarthome haus"),
+        ("group-home", "home automation smarthome haus hausautomation zuhause"),
+        ("grid", "fleet fleets agent agents ops operations betrieb"),
+        ("data-file", "docs documents documentation dokumente"),
+        ("server", "platform platforms servers plattform plattformen"),
+        ("beacon", "signal signals messaging nachrichten"),
+        ("eye", "camera cameras kamera kameras"),
     ];
     group
         .split(|c: char| !c.is_alphanumeric())
@@ -246,7 +251,8 @@ pub(super) fn navigation(base: &PublicBasePath, view: &FleetView, row: &HostRow)
         );
     }
     format!(
-        r#"<nav class="host-switch" aria-label="Host navigation"><a href="{}" rel="prev" aria-label="Previous host" title="Previous host · {}">{}</a><select data-choose-host aria-label="Choose host" hidden>{options}</select><a href="{}" rel="next" aria-label="Next host" title="Next host · {}">{}</a></nav>"#,
+        r#"<nav class="host-switch" aria-label="Host navigation"><a class="fleet-return" href="{}#hosts">Fleet</a><a href="{}" rel="prev" aria-label="Previous host" title="Previous host · {}">{}</a><select data-choose-host aria-label="Choose host" hidden>{options}</select><a href="{}" rel="next" aria-label="Next host" title="Next host · {}">{}</a></nav>"#,
+        e(base.home()),
         host_href(base, prev),
         e(prev),
         icon("back", ""),
@@ -339,4 +345,28 @@ pub(super) fn detail(view: &FleetView, row: &HostRow) -> String {
     }
     html.push_str(r#"</div><p data-no-services hidden>No matching services.</p></div></section>"#);
     html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_mark;
+
+    #[test]
+    fn section_marks_follow_whole_words_in_display_order() {
+        for (name, mark) in [
+            ("Build agents", "package"),
+            ("OPS", "grid"),
+            ("Agent pool", "grid"),
+            ("Betrieb", "grid"),
+            ("Documentation", "data-file"),
+            ("Platforms", "server"),
+            ("Messaging", "beacon"),
+            ("Outdoor cameras", "eye"),
+            ("Hausautomation", "group-home"),
+            ("Zuhause + Audio", "group-home"),
+            ("Workshops", "group-other"),
+        ] {
+            assert_eq!(group_mark(name), mark, "{name}");
+        }
+    }
 }

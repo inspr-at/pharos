@@ -61,7 +61,16 @@
     const picker = document.querySelector("[data-choose-host]");
     if (picker) {
       picker.hidden = false;
-      picker.addEventListener("change", () => window.location.assign(picker.value));
+      // Preserve service-to-service navigation without changing ordinary host links.
+      const serviceAnchor = () => location.hash === "#services" ? "#services" : "";
+      const updateTargets = () => {
+        for (const link of document.querySelectorAll(".host-switch a[rel]")) {
+          link.hash = serviceAnchor();
+        }
+      };
+      updateTargets();
+      window.addEventListener("hashchange", updateTargets);
+      picker.addEventListener("change", () => window.location.assign(picker.value + serviceAnchor()));
       document.addEventListener("keydown", (event) => {
         if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey ||
             event.metaKey || event.shiftKey || event.target.isContentEditable ||
@@ -181,7 +190,10 @@
 
     document.querySelector("[data-host-search]")?.addEventListener("input", search);
     const arrange = document.querySelector("[data-arrange]");
-    arrange?.addEventListener("change", () => arrange.form.requestSubmit());
+    arrange?.addEventListener("change", () => {
+      if (location.hash === "#hosts") arrange.form.action = new URL("#hosts", arrange.form.action).href;
+      arrange.form.requestSubmit();
+    });
 
     // Selecting a card loads the same page, so keep the reader where they were.
     for (const link of document.querySelectorAll("[data-keep-scroll]")) {

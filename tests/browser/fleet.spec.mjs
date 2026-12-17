@@ -467,6 +467,60 @@ test.describe("CVE page", () => {
 });
 
 test.describe("HostDash drill-down", () => {
+  test("the host total jumps to the list and keeps it in view when rearranged", async ({ page }) => {
+    await page.goto("/?q=demeter");
+    const jump = page.getByRole("link", { name: /jump to host list/i });
+    await jump.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/q=demeter#hosts$/);
+    const arrange = page.getByLabel("Arrange by");
+    await expect(arrange).toBeInViewport();
+    await expect(hostRow(page, "demeter")).toBeInViewport();
+    const { width, height } = page.viewportSize();
+    if (width > 900 && height >= 560) {
+      await expect(page.locator(".side-nav").getByRole("link", { name: "Fleet" }))
+        .toBeInViewport({ ratio: 1 });
+    }
+    await arrange.selectOption("name");
+    await expect(page).toHaveURL(/arrange=name.*#hosts$/);
+    await expect(arrange).toBeInViewport();
+    await expect(page.getByLabel("Search hosts")).toHaveValue("demeter");
+  });
+
+  test("service deep links keep the host switcher visible across hosts", async ({ page }) => {
+    await page.goto("/");
+    await hostRow(page, "demeter").locator("[data-service-strip]").click();
+    const picker = page.getByLabel("Choose host");
+    const previous = page.getByRole("link", { name: "Previous host", exact: true });
+    const next = page.getByRole("link", { name: "Next host", exact: true });
+    for (const control of [previous, picker, next]) await expect(control).toBeInViewport({ ratio: 1 });
+    await picker.selectOption({ label: "ares" });
+    await expect(page).toHaveURL(/hosts\/ares#services$/);
+    await expect(next).toBeInViewport({ ratio: 1 });
+    await next.click();
+    await expect(page).toHaveURL(/hosts\/artemis#services$/);
+    await expect(previous).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("ArrowLeft");
+    await expect(page).toHaveURL(/hosts\/ares#services$/);
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    await page.locator(".board-cves").click();
+    await expect(next).toHaveAttribute("href", /hosts\/artemis$/);
+    const watched = page.getByRole("heading", { name: "Watched CVEs" });
+    await expect(watched).toBeInViewport({ ratio: 1 });
+    if (page.viewportSize().height >= 640) {
+      await expect(picker).toBeInViewport({ ratio: 1 });
+      expect((await watched.boundingBox()).y).toBeGreaterThanOrEqual(
+        (await picker.boundingBox()).y + (await picker.boundingBox()).height,
+      );
+    }
+    if (page.viewportSize().width <= 900) {
+      const fleet = page.locator(".host-switch").getByRole("link", { name: "Fleet" });
+      await fleet.click();
+      await expect(page).toHaveURL(/\/#hosts$/);
+      await expect(page.getByLabel("Search hosts")).toBeInViewport();
+    }
+  });
+
   test("a strip opens every service in board order alongside watched CVEs", async ({ page }) => {
     const violations = watchForViolations(page);
     await page.goto("/");

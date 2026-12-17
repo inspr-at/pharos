@@ -1429,16 +1429,20 @@ pub(super) fn render_fleet(
         reboots,
     } = fleet_counts(view);
     let metrics = format!(
-        r#"<section class="metrics" aria-label="Fleet summary">{}{}{}{}</section>"#,
+        r##"<section class="metrics" aria-label="Fleet summary"><a class="host-jump" href="#hosts">{}<span class="sr">, jump to host list</span></a>{}{}{}</section>"##,
         metric(
             "",
             "server",
             view.rows.len() as u32,
-            if view.rows.len() == 1 {
-                "host"
-            } else {
-                "hosts"
-            }
+            &format!(
+                "{}{}",
+                if view.rows.len() == 1 {
+                    "host"
+                } else {
+                    "hosts"
+                },
+                icon("chevron-down", "")
+            )
         ),
         metric(
             if affected > 0 { "m-down" } else { "m-ok" },
@@ -1478,7 +1482,7 @@ pub(super) fn render_fleet(
         .map(|cve| format!(r#"<input type="hidden" name="cve" value="{}">"#, e(&cve.id)))
         .unwrap_or_default();
     let tools = format!(
-        r#"<form class="ptool" action="{action}" method="get" role="search" aria-label="Host controls">{keep_cve}<div class="ptool-l"><label class="arrange">Arrange by<select name="arrange" data-arrange>{site}{attention}{name}</select>{chevron}</label><noscript><button class="btn" type="submit">Apply</button></noscript></div><div class="ptool-r"><label class="search">{search}<input type="search" name="q" value="{q}" placeholder="Search hosts…" aria-label="Search hosts" data-host-search></label></div></form>"#,
+        r#"<form class="ptool" id="hosts" tabindex="-1" action="{action}" method="get" role="search" aria-label="Host controls">{keep_cve}<div class="ptool-l"><label class="arrange">Arrange by<select name="arrange" data-arrange>{site}{attention}{name}</select>{chevron}</label><noscript><button class="btn" type="submit">Apply</button></noscript></div><div class="ptool-r"><label class="search">{search}<input type="search" name="q" value="{q}" placeholder="Search hosts…" aria-label="Search hosts" data-host-search></label></div></form>"#,
         action = href(base, "/"),
         site = option(Arrange::Site, "Site"),
         attention = option(Arrange::Attention, "Needs attention"),

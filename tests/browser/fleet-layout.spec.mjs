@@ -287,3 +287,24 @@ test("No separator starts a line in the service and security cells, whatever the
   }
   expect(found).toEqual([]);
 });
+
+test("six sections use two even rows and long boards retain the current host", async ({ page }) => {
+  await page.goto(origin + "/hosts/demeter#services");
+  for (const width of [1440, 1650]) {
+    await page.setViewportSize({ width, height: 900 });
+    const tops = await page.locator(".service-heading").evaluateAll((els) =>
+      els.map((el) => Math.round(el.getBoundingClientRect().top)));
+    expect(tops).toHaveLength(6);
+    expect(tops).toEqual([tops[0], tops[0], tops[0], tops[3], tops[3], tops[3]]);
+    expect(tops[3]).toBeGreaterThan(tops[0]);
+  }
+  await page.setViewportSize({ width: 390, height: 740 });
+  await page.goto(origin + "/hosts/nyx#services");
+  await page.locator(".service-row").nth(67).scrollIntoViewIfNeeded();
+  await expect(page.getByLabel("Choose host")).toBeInViewport({ ratio: 1 });
+  await page.locator(".host-switch").getByRole("link", { name: "Fleet" }).click();
+  await expect(page.getByLabel("Search hosts")).toBeInViewport();
+  const lights = page.locator('[data-host^="ares "]:visible [data-service-strip]');
+  await expect(lights).toBeInViewport({ ratio: 1 });
+  expect((await lights.boundingBox()).height).toBeGreaterThanOrEqual(44);
+});
