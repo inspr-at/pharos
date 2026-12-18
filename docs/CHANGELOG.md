@@ -1,5 +1,9 @@
 # Pharos Changelog
 
+## 261218163842.0.0 - 2026-12-18
+
+- Release history is back: a History control beside the version opens a dialog with the running version, build, scheme, channel and sequence, the release details download and this changelog. Clicking the version still copies it. The history had been removed by accident in 261031155226.0.0 (PHAROS-368).
+
 ## 261217205606.0.0 - 2026-12-17
 
 - Fleet: signed-in operators can hide a host from Fleet totals, groups and the host switcher, and unhide it from "Hidden hosts" or by search; the collapsed summary still flags hosts without contact, with service alerts or with critical CVEs. Monitoring, direct links, reports, the watchlist and machine APIs are unchanged. Stored per operator in `<PHAROS_DB>.visibility.json` (back it up with the store); older releases ignore the file (PHAROS-366).
