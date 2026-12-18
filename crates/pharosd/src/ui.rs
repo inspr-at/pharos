@@ -26,6 +26,7 @@ pub(super) const FIRST_CALENDAR_V2_VERSION: &str = env!("PHAROS_FIRST_CALENDAR_V
 pub(super) const FIRST_CALENDAR_V2_RELEASE_SEQUENCE: &str =
     env!("PHAROS_FIRST_CALENDAR_V2_RELEASE_SEQUENCE");
 pub(super) const GIT_COMMIT: &str = env!("PHAROS_GIT_COMMIT");
+const CHANGELOG_MD: &str = include_str!("../../../docs/CHANGELOG.md");
 const LOGOUT_CSRF_RUNTIME: &str = include_str!("../assets/ui/logout-csrf.html");
 const APP_CSS: &str = include_str!("../assets/ui/app.css");
 const APP_JS: &str = include_str!("../assets/ui/app.js");
@@ -58,6 +59,80 @@ pub(super) fn release_label_html() -> String {
         scheme = html_escape(VERSION_SCHEME),
         brand = CALENDAR_VERSION_BRAND,
     )
+}
+
+// Only the changelog's headings, dated releases, lists and paragraphs are markup.
+fn changelog_html(markdown: &str) -> String {
+    let date_format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
+        .expect("release date format");
+    let mut html = String::new();
+    let mut in_list = false;
+    let mut unreleased = false;
+    for line in markdown.lines().map(str::trim) {
+        if in_list && !line.starts_with("- ") {
+            html.push_str("</ul>");
+            in_list = false;
+        }
+        if let Some(heading) = line.strip_prefix("## ") {
+            unreleased = heading.eq_ignore_ascii_case("Unreleased");
+            if unreleased {
+                continue;
+            }
+            if let Some((version, date)) = heading
+                .rsplit_once(" - ")
+                .filter(|(_, date)| time::Date::parse(date, &date_format).is_ok())
+            {
+                html.push_str(&format!(
+                    r#"<h3 class="release-entry-heading" title="{date}"><span class="release-entry-version">{version}</span> <time class="release-age" datetime="{date}" title="{date}">{date}</time></h3>"#,
+                    version = html_escape(version),
+                    date = html_escape(date),
+                ));
+            } else {
+                html.push_str(&format!("<h3>{}</h3>", html_escape(heading)));
+            }
+        } else if unreleased || line.is_empty() {
+            continue;
+        } else if let Some(title) = line.strip_prefix("# ") {
+            html.push_str(&format!("<h2>{}</h2>", html_escape(title)));
+        } else if let Some(item) = line.strip_prefix("- ") {
+            if !in_list {
+                html.push_str("<ul>");
+                in_list = true;
+            }
+            html.push_str(&format!("<li>{}</li>", html_escape(item)));
+        } else {
+            html.push_str(&format!("<p>{}</p>", html_escape(line)));
+        }
+    }
+    if in_list {
+        html.push_str("</ul>");
+    }
+    html
+}
+
+pub(super) fn release_dialog() -> &'static str {
+    // The entire dialog is fixed for the lifetime of this build.
+    static DIALOG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            r#"<dialog id="release-history" aria-modal="true" aria-labelledby="release-history-title">
+<header><h2 id="release-history-title">Release history</h2><button class="btn" type="button" data-release-close autofocus>Close</button></header>
+<div class="release-info">
+<p>Running <span class="mono">{version}</span> · build <span class="mono">{commit}</span></p>
+<dl><div><dt>Scheme</dt><dd title="{scheme}">{label}</dd></div><div><dt>Channel</dt><dd>{channel}</dd></div><div><dt>Sequence</dt><dd>#{sequence}</dd></div></dl>
+<a href="https://github.com/inspr-at/pharos/releases/download/{version}/release-set.json" download="release-set.json" target="_blank" rel="noopener noreferrer">Download release-set.json</a>
+</div>
+<div class="release-body">{history}</div>
+</dialog>"#,
+            version = html_escape(&release_label()),
+            commit = html_escape(GIT_COMMIT),
+            scheme = html_escape(VERSION_SCHEME),
+            label = html_escape(env!("PHAROS_VERSION_SCHEME_LABEL")),
+            channel = html_escape(RELEASE_CHANNEL),
+            sequence = html_escape(RELEASE_SEQUENCE),
+            history = changelog_html(CHANGELOG_MD),
+        )
+    });
+    &DIALOG
 }
 
 fn app_href(base: &PublicBasePath, endpoint: &str) -> String {
@@ -433,6 +508,20 @@ mod tests {
             serde_json::json!(["yy", "mm", "dd", "hh", "mi", "ss"])
         );
         assert!(data["pretty"]["separators"].is_object());
+    }
+
+    #[test]
+    fn changelog_renderer_escapes_operator_text() {
+        let html = changelog_html(
+            "# <Pharos>\n## UNRELEASED\n- hidden\n## A&B - 2026-07-09\n- <script>\n- \"quoted\"\nO'Brien\n## <draft> - 2026-02-30",
+        );
+        assert!(html.starts_with("<h2>&lt;Pharos&gt;</h2>"));
+        assert!(!html.contains("UNRELEASED"));
+        assert!(!html.contains("hidden"));
+        assert!(html.contains(r#"class="release-entry-version">A&amp;B</span>"#));
+        assert!(html.contains(r#"datetime="2026-07-09" title="2026-07-09""#));
+        assert!(html.contains("<ul><li>&lt;script&gt;</li><li>&quot;quoted&quot;</li></ul>"));
+        assert!(html.ends_with("<p>O&#39;Brien</p><h3>&lt;draft&gt; - 2026-02-30</h3>"));
     }
 
     #[test]

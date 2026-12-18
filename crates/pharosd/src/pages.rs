@@ -366,7 +366,7 @@ fn nav_link(base: &PublicBasePath, current: Option<Nav>, nav: Nav) -> String {
 fn sidebar(base: &PublicBasePath, user: Option<&AuthUser>, current: Option<Nav>) -> String {
     let account = account_html(base, user);
     format!(
-        r#"<aside class="side" aria-label="Primary"><div class="side-head"><span class="side-brand"><span class="side-mark">{mark}</span><span class="side-logo">Pharos</span></span><button type="button" class="side-menu" aria-label="Menu" aria-expanded="false">{open}{close}</button></div><nav class="side-nav" aria-label="Pages">{fleet}{updates}{handled}</nav><div class="side-bottom"><div class="seg" role="group" aria-label="Theme"><button type="button" data-set-theme="light" aria-pressed="true">{sun}Light</button><button type="button" data-set-theme="dark" aria-pressed="false">{moon}Dark</button></div><span class="side-version">{clock}{release}</span>{account}</div><div class="side-anchor" aria-hidden="true"><span class="side-art"><span class="art-lighthouse"></span></span></div></aside>"#,
+        r#"<aside class="side" aria-label="Primary"><div class="side-head"><span class="side-brand"><span class="side-mark">{mark}</span><span class="side-logo">Pharos</span></span><button type="button" class="side-menu" aria-label="Menu" aria-expanded="false">{open}{close}</button></div><nav class="side-nav" aria-label="Pages">{fleet}{updates}{handled}</nav><div class="side-bottom"><div class="seg" role="group" aria-label="Theme"><button type="button" data-set-theme="light" aria-pressed="true">{sun}Light</button><button type="button" data-set-theme="dark" aria-pressed="false">{moon}Dark</button></div><span class="side-version">{release}<button type="button" aria-haspopup="dialog" aria-controls="release-history" hidden>History</button></span>{account}</div><div class="side-anchor" aria-hidden="true"><span class="side-art"><span class="art-lighthouse"></span></span></div></aside>"#,
         mark = icon("lighthouse", ""),
         open = icon("menu", "i-open"),
         close = icon("close", "i-close"),
@@ -375,7 +375,6 @@ fn sidebar(base: &PublicBasePath, user: Option<&AuthUser>, current: Option<Nav>)
         handled = nav_link(base, current, Nav::Handled),
         sun = icon("sun", ""),
         moon = icon("moon", ""),
-        clock = icon("clock", ""),
         release = release_label_html(),
     )
 }
@@ -388,8 +387,9 @@ fn shell(
     main: &str,
 ) -> String {
     format!(
-        r#"{head}<body>{sprite}<noscript><style>.side-nav{{display:grid;flex:1 1 100%;padding:8px 0 4px}}</style></noscript><div class="app live">{side}<main class="main"><div class="main-in">{main}</div></main></div></body></html>"#,
+        r#"{head}<body>{sprite}<noscript><style>.side-nav{{display:grid;flex:1 1 100%;padding:8px 0 4px}}</style></noscript><div class="app live">{side}<main class="main"><div class="main-in">{main}</div></main></div>{history}</body></html>"#,
         head = document_head(base, title),
+        history = release_dialog(),
         sprite = sprite(),
         side = sidebar(base, user, current),
     )
@@ -3504,6 +3504,42 @@ mod tests {
         }
         let cve = render_cve(&base, None, &view, "CVE-2000-0001").unwrap();
         assert!(cve.contains(r#"class="back" href="/pharos""#));
+    }
+
+    #[test]
+    fn signed_in_page_offers_history_beside_the_copyable_version() {
+        let user = AuthUser {
+            operator_ref: String::new(),
+            display_name: "operator".to_string(),
+        };
+        let page = render_fleet(
+            &PublicBasePath::root(),
+            Some(&user),
+            &view_of(None, None, Vec::new()),
+            &FleetQuery::default(),
+        );
+        let (sidebar, rest) = page.split_once("</aside>").unwrap();
+        assert_eq!(page.matches("data-calendar-display").count(), 1);
+        assert!(sidebar.contains(&format!(
+            r#"{}<button type="button" aria-haspopup="dialog" aria-controls="release-history" hidden>History</button>"#,
+            release_label_html()
+        )));
+        let (_, dialog) = rest.split_once(r#"<dialog id="release-history""#).unwrap();
+        assert!(dialog.contains(r#"aria-modal="true" aria-labelledby="release-history-title""#));
+        assert!(dialog.contains(r#"<h2 id="release-history-title">Release history</h2>"#));
+        assert!(dialog.contains("Close</button>"));
+        assert!(dialog.contains(&format!(
+            "https://github.com/inspr-at/pharos/releases/download/{}/release-set.json",
+            release_label()
+        )));
+        assert!(dialog.contains(&html_escape(GIT_COMMIT)));
+        assert!(dialog.contains(&format!(">{RELEASE_CHANNEL}</dd>")));
+        assert!(dialog.contains(&format!(">#{RELEASE_SEQUENCE}</dd>")));
+        assert!(dialog.contains(&format!(r#"title="{VERSION_SCHEME}""#)));
+        assert!(dialog.contains("<h2>Pharos Changelog</h2>"));
+        assert!(dialog.contains(r#"class="release-entry-version">0.1.0</span>"#));
+        assert!(dialog.contains("<li>Added a visible dashboard version badge"));
+        assert!(!dialog.contains("<script"));
     }
 
     #[test]

@@ -158,6 +158,23 @@
     window.addEventListener("resize", close);
   }
 
+  function initReleaseHistory() {
+    const opener = document.querySelector('[aria-controls="release-history"]');
+    const dialog = document.getElementById("release-history");
+    if (!opener || !dialog?.showModal) return;
+    opener.hidden = false;
+    opener.addEventListener("click", () => dialog.showModal());
+    dialog.querySelector("[data-release-close]").addEventListener("click", () => dialog.close());
+    // Both the backdrop and the panel's scrollbar can target the dialog.
+    dialog.addEventListener("click", (event) => {
+      if (event.target !== dialog) return;
+      const { left, right, top, bottom } = dialog.getBoundingClientRect();
+      if (event.clientX < left || event.clientX > right ||
+          event.clientY < top || event.clientY > bottom) dialog.close();
+    });
+    dialog.addEventListener("close", () => opener.focus());
+  }
+
   function initHostDash() {
     initSectionTips();
     const picker = document.querySelector("[data-choose-host]");
@@ -176,7 +193,7 @@
       document.addEventListener("keydown", (event) => {
         if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey ||
             event.metaKey || event.shiftKey || event.target.isContentEditable ||
-            event.target.closest("input, textarea, select, [role=slider], [role=combobox]")) return;
+            event.target.closest("dialog, input, textarea, select, [role=slider], [role=combobox]")) return;
         const rel = event.key === "ArrowLeft" ? "prev" : event.key === "ArrowRight" ? "next" : null;
         if (!rel) return;
         event.preventDefault();
@@ -274,6 +291,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     showTheme();
+    initReleaseHistory();
     initHostDash();
     for (const button of document.querySelectorAll("[data-set-theme]")) {
       button.addEventListener("click", () => {
@@ -327,7 +345,7 @@
     const busy = () =>
       document.activeElement?.matches("input, select") ||
       document.querySelector("[data-service-search]")?.value ||
-      document.querySelector("details[open]") ||
+      document.querySelector("details[open], dialog[open]") ||
       side?.classList.contains("open");
     setInterval(() => {
       if (document.visibilityState === "visible" && !busy()) window.location.reload();

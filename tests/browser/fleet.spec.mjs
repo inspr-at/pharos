@@ -348,6 +348,40 @@ test.describe("fleet page", () => {
     expect(["ares", "artemis", "athena", "hades", "pan"]).toContain(first.split(" ")[0]);
   });
 
+  test("release history opens separately from copy and returns focus on dismissal", async ({ page }) => {
+    const violations = watchForViolations(page);
+    await page.goto("/hosts/demeter");
+    const menu = page.getByRole("button", { name: "Menu" });
+    if (await menu.isVisible()) await menu.click();
+    const version = page.locator("[data-calendar-display]");
+    const canonical = await version.getAttribute("data-canonical");
+    const history = page.getByRole("button", { name: "History" });
+    const dialog = page.getByRole("dialog", { name: "Release history" });
+    const close = dialog.getByRole("button", { name: "Close" });
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async (value) => { window.copiedVersion = value; };
+    });
+    await version.click();
+    expect(await page.evaluate(() => window.copiedVersion)).toBe(canonical);
+    await expect(dialog).toBeHidden();
+    await history.press("Enter");
+    await expect(close).toBeFocused();
+    await expect(dialog).toContainText(canonical);
+    await expect(dialog.getByRole("heading", { name: "Pharos Changelog" })).toBeVisible();
+    await page.keyboard.press("ArrowRight");
+    await expect(page).toHaveURL(/\/hosts\/demeter$/);
+    await page.keyboard.press("Escape");
+    await expect(history).toBeFocused();
+    await history.click();
+    await close.click();
+    await expect(history).toBeFocused();
+    await history.click();
+    await page.mouse.click(2, 2);
+    await expect(dialog).toBeHidden();
+    await expect(history).toBeFocused();
+    expect(violations).toEqual([]);
+  });
+
   test("the theme switches and stays", async ({ page }) => {
     await page.goto("/");
     if (await page.getByRole("button", { name: "Menu" }).isVisible()) {
