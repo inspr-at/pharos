@@ -310,6 +310,478 @@ test.describe("fleet page", () => {
     await expect(hostRow(page, "ares")).toBeVisible();
   });
 
+  // PHAROS-367: the minute tick refreshes Fleet in place while the reader
+  // searches or has a disclosure open. The background fetch is rewritten so
+  // a change is visible; the page itself stays as the server drew it.
+  const SUB = "All hosts at a glance";
+  const REFRESHED = (html) => html.replace(SUB, "Refreshed in place");
+  /** Serve "/" as drawn, but pass each background fetch through `edit`. A
+   *  `gate` promise holds the fetched answer until the test lets it go. */
+  async function refreshedFleet(page, { edit = REFRESHED, drawn = (html) => html, gate } = {}) {
+    await page.route((url) => url.pathname === "/", async (route) => {
+      const response = await route.fetch();
+      const fetched = route.request().resourceType() === "fetch";
+      const body = await response.text();
+      if (fetched && gate) await gate;
+      await route.fulfill({ response, body: fetched ? edit(drawn(body)) : drawn(body) });
+    });
+  }
+  const tick = (page) => page.clock.runFor(61_000);
+  // Hiding needs a signed-in operator, so a Hidden hosts card is drawn in.
+  const withHidden = (status, host = "zeus server") => (html) => html.replace(
+    '<details class="card handled"',
+    `<details class="card hidden-hosts" data-host-group id="hidden-hosts"><summary><strong>Hidden hosts (1)</strong></summary><ul><li data-host="${host}"><div>zeus</div><span class="zeus-status">${status}</span></li></ul></details><details class="card handled"`,
+  );
+  const rounds = (page, n) => expect(page.locator(".main-in")).toHaveAttribute("data-live-rounds", String(n));
+  const phone = (page) => (page.viewportSize()?.width ?? 1440) <= 700;
+
+  test("a search keeps its query, focus and caret while the status refreshes", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("artem");
+    await box.evaluate((input) => input.setSelectionRange(2, 2));
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue("artem");
+    expect(await box.evaluate((input) => [input.selectionStart, input.selectionEnd])).toEqual([2, 2]);
+    await expect(hostRow(page, "artemis")).toBeVisible();
+    await expect(hostRow(page, "ares")).toBeHidden();
+    // Typing goes on, against the new content.
+    await page.keyboard.type("x");
+    await expect(box).toHaveValue("arxtem");
+    await expect(page.locator("[data-host-empty]")).toBeVisible();
+    await expect(page).toHaveURL(/q=arxtem/);
+  });
+
+  test("a search that opens Hidden hosts keeps its host's status current", async ({ page }) => {
+    let round = 0;
+    await page.clock.install();
+    await refreshedFleet(page, { edit: (html) => REFRESHED(withHidden(`status ${++round}`)(html)) });
+    await page.route((url) => url.pathname === "/", async (route) => {
+      if (route.request().resourceType() === "fetch") return route.fallback();
+      const response = await route.fetch();
+      await route.fulfill({ response, body: withHidden("status 0")(await response.text()) });
+    });
+    await page.goto("/");
+    const hidden = page.locator("#hidden-hosts");
+    await expect(hidden).not.toHaveAttribute("open", "");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("zeus");
+    await expect(hidden).toHaveAttribute("open", "");
+    await box.evaluate((input) => input.setSelectionRange(1, 3));
+    for (const expected of ["status 1", "status 2"]) {
+      await tick(page);
+      await expect(page.locator(".zeus-status")).toHaveText(expected);
+      await expect(hidden).toHaveAttribute("open", "");
+      await expect(box).toBeFocused();
+      expect(await box.evaluate((input) => [input.selectionStart, input.selectionEnd])).toEqual([1, 3]);
+    }
+  });
+
+  test("Hidden hosts keeps the reader's choice across a refresh", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: withHidden("ok") });
+    await page.goto("/");
+    const hidden = page.locator("#hidden-hosts");
+    await hidden.locator("summary").click();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hidden).toHaveAttribute("open", "");
+    await expect(hidden.locator("summary")).toBeFocused();
+
+    // A search opens it; closing it by hand while the search stands is kept.
+    await page.getByLabel("Search hosts").fill("zeus");
+    await expect(hidden).toHaveAttribute("open", "");
+    await hidden.locator("summary").click();
+    await expect(hidden).not.toHaveAttribute("open", "");
+    await page.evaluate(() => { document.querySelector(".top-sub").textContent = "Before"; });
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hidden).not.toHaveAttribute("open", "");
+    await expect(page.getByLabel("Search hosts")).toHaveValue("zeus");
+  });
+
+  test("a hidden host that comes to match the search opens Hidden hosts", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { edit: (html) => REFRESHED(withHidden("ok", "zeus newrole")(html)) });
+    await page.route((url) => url.pathname === "/", async (route) => {
+      if (route.request().resourceType() === "fetch") return route.fallback();
+      const response = await route.fetch();
+      await route.fulfill({ response, body: withHidden("ok")(await response.text()) });
+    });
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("newrole");
+    const hidden = page.locator("#hidden-hosts");
+    await expect(hidden).toBeHidden();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hidden).toBeVisible();
+    await expect(hidden).toHaveAttribute("open", "");
+  });
+
+  test("a selection left on the list holds the refresh for two minutes, then lets it run", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    let asked = 0;
+    page.on("request", (request) => {
+      if (request.resourceType() === "fetch") asked++;
+    });
+    await page.goto("/?q=artem");
+    await hostRow(page, "artemis").evaluate((row) => {
+      const range = document.createRange();
+      range.selectNodeContents(row);
+      document.getSelection().removeAllRanges();
+      document.getSelection().addRange(range);
+    });
+    for (let i = 0; i < 2; i++) {
+      await tick(page);
+      expect(asked).toBe(0);
+      await expect(page.locator(".top-sub")).toHaveText(SUB);
+    }
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    expect(asked).toBe(1);
+  });
+
+  test("an open disclosure stays open and the page stays where it was", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    const handled = page.locator("details.handled");
+    await handled.locator("summary").click();
+    await expect(handled).toHaveAttribute("open", "");
+    await page.evaluate(() => window.scrollTo(0, 300));
+    const y = await page.evaluate(() => window.scrollY);
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(page.locator("details.handled")).toHaveAttribute("open", "");
+    await expect(page.locator("details.handled summary")).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(y);
+  });
+
+  test("a host link in focus and a scrolled watchlist stay put, on a desktop and a phone", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/?q=artem");
+    const link = hostRow(page, "artemis").locator("a").first();
+    const grid = page.locator(".watch-grid");
+    const left = await grid.evaluate((node) => {
+      node.scrollLeft = 200;
+      return node.scrollLeft;
+    });
+    if (phone(page)) expect(left).toBeGreaterThan(0);
+    await link.focus();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hostRow(page, "artemis").locator("a").first()).toBeFocused();
+    expect(await page.locator(".watch-grid").evaluate((node) => node.scrollLeft)).toBe(left);
+  });
+
+  test("a refresh that fails says so in view and keeps the page; the next one clears it", async ({ page }) => {
+    await page.clock.install();
+    await page.route((url) => url.pathname === "/", (route) =>
+      route.request().resourceType() === "fetch" ? route.abort() : route.continue());
+    await page.goto("/");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("artem");
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await tick(page);
+    const note = page.locator("[data-refresh-failed]");
+    await expect(note).toContainText("Couldn't refresh since");
+    await expect(note).toContainText("may be out of date");
+    // Read at the foot of the page, and at its head, the warning is in view.
+    await expect(note).toBeInViewport();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(note).toBeInViewport();
+    // On a desktop it sits beside the sidebar, clear of Sign out, even in
+    // the narrowest window that still has one.
+    if (!phone(page)) {
+      const size = page.viewportSize();
+      await page.setViewportSize({ width: 912, height: size.height });
+      const side = await page.locator("aside.side").boundingBox();
+      const box = await note.boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(side.x + side.width);
+      await page.setViewportSize(size);
+    }
+    // It leaves the menu free on a phone.
+    if (phone(page)) {
+      await page.getByRole("button", { name: "Menu" }).click();
+      await expect(page.locator(".side")).toHaveClass(/open/);
+      await page.getByRole("button", { name: "Menu" }).click();
+      await box.focus();
+    }
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+    await expect(box).toBeFocused();
+    await expect(hostRow(page, "artemis")).toBeVisible();
+
+    await page.unrouteAll();
+    await refreshedFleet(page);
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(note).toHaveCount(0);
+    await expect(box).toHaveValue("artem");
+  });
+
+  test("a different release is not swapped in", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { edit: (html) => REFRESHED(html).replace(/data-canonical="[^"]*"/, 'data-canonical="000000000000.0.0"') });
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    await tick(page);
+    await expect(page.locator("[data-refresh-failed]")).toContainText("Pharos was updated since this page loaded.");
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+  });
+
+  test("an open dialog holds the refresh", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    const fetched = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "fetch") fetched.push(request.url());
+    });
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    // On a phone History sits in the closed menu, which holds on its own.
+    await page.locator("#release-history").evaluate((dialog) => dialog.showModal());
+    await tick(page);
+    await page.waitForTimeout(500);
+    expect(fetched).toEqual([]);
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+  });
+
+  for (const [what, takeUp, check, letGo] of [
+    ["the arrange select", (page) => page.getByLabel("Arrange by").focus(),
+      (page) => expect(page.getByLabel("Arrange by")).toBeFocused(),
+      (page) => page.getByLabel("Search hosts").focus()],
+    ["the menu", (page) => page.getByRole("button", { name: "Menu" }).click(),
+      (page) => expect(page.locator(".side")).toHaveClass(/open/),
+      (page) => page.getByRole("button", { name: "Menu" }).click()],
+  ]) {
+    test(`${what} taken up while the page is on its way holds the swap`, async ({ page }) => {
+      // The menu button shows on a phone only.
+      test.skip(what === "the menu" && !phone(page), "no menu button on a desktop");
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      let asked = 0;
+      page.on("request", (request) => {
+        if (request.resourceType() === "fetch") asked++;
+      });
+      await page.clock.install();
+      await refreshedFleet(page, { gate });
+      await page.goto("/");
+      await page.getByLabel("Search hosts").fill("artem");
+      await tick(page);
+      await expect.poll(() => asked).toBe(1);
+      await takeUp(page);
+      release();
+      // The answer has been handled once the round is counted; it was held,
+      // not failed.
+      await rounds(page, 1);
+      await expect(page.locator(".top-sub")).toHaveText(SUB);
+      await expect(page.locator("[data-refresh-failed]")).toHaveCount(0);
+      await expect(page.locator(".main-in")).not.toHaveAttribute("data-live-swaps", /./);
+      await check(page);
+      // Let go, and the next minute swaps.
+      await letGo(page);
+      await tick(page);
+      await expect(page.locator(".main-in")).toHaveAttribute("data-live-swaps", "1");
+      await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    });
+  }
+
+  test("Unhide from a page of an earlier sign-in reloads instead of posting", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__cookie = "__Host-pharos_logout_csrf=first";
+      Object.defineProperty(Document.prototype, "cookie", { get: () => window.__cookie, configurable: true });
+    });
+    const form = '<form id="visibility" action="/fleet/visibility" method="post" hidden><input type="hidden" name="q" value=""></form>';
+    // Drawn open, as the server draws it for a matching search.
+    const drawn = (html) => withHidden("ok")(html).replace('<p class="host-empty"', form + '<p class="host-empty"')
+      .replace('id="hidden-hosts">', 'id="hidden-hosts" open>')
+      .replace('<span class="zeus-status">ok</span>', '<span class="zeus-status">ok</span><button form="visibility" type="submit" name="unhide" value="zeus">Unhide</button>');
+    const posted = [];
+    const bodies = [];
+    await page.route("**/fleet/visibility", async (route) => {
+      posted.push(route.request().method());
+      bodies.push(new URLSearchParams(route.request().postData() ?? ""));
+      await route.fulfill({ status: 303, headers: { location: "/?q=zeus" } });
+    });
+    let release;
+    let gate = Promise.resolve();
+    await page.clock.install();
+    await page.route((url) => url.pathname === "/", async (route) => {
+      const response = await route.fetch();
+      const fetched = route.request().resourceType() === "fetch";
+      if (fetched) await gate;
+      const body = drawn(await response.text());
+      await route.fulfill({ response, body: fetched ? REFRESHED(body) : body });
+    });
+    const unhide = page.getByRole("button", { name: "Unhide" });
+
+    // Under the same sign-in, Unhide posts, also from content a refresh brought.
+    await page.goto("/?q=zeus");
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    // The search as it is now goes with the post, not the one drawn.
+    await page.getByLabel("Search hosts").fill("zeu");
+    await unhide.click();
+    await expect.poll(() => posted).toEqual(["POST"]);
+    expect(bodies[0].get("unhide")).toBe("zeus");
+    expect(bodies[0].get("q")).toBe("zeu");
+
+    // A second sign-in while a refresh is on its way: nothing is swapped in,
+    // and Unhide reloads instead of posting for whoever signed in.
+    await page.goto("/?q=zeus");
+    gate = new Promise((resolve) => { release = resolve; });
+    let asked = 0;
+    page.on("request", (request) => {
+      if (request.resourceType() === "fetch") asked++;
+    });
+    await tick(page);
+    await expect.poll(() => asked).toBe(1);
+    await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
+    release();
+    await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed");
+    await Promise.all([page.waitForEvent("load"), unhide.click()]);
+    expect(posted).toEqual(["POST"]);
+  });
+
+  // The fetched page moves artemis to the end of its group.
+  const last = (html, pattern, start, end) => {
+    const match = html.match(pattern);
+    if (!match) return html;
+    const at = html.indexOf(match[0]);
+    const rest = html.slice(0, at) + html.slice(at + match[0].length);
+    const close = rest.indexOf(end, rest.lastIndexOf(start, at));
+    return rest.slice(0, close) + match[0] + rest.slice(close);
+  };
+  const moved = (html) => {
+    let out = last(html, /<tr[^>]*data-host="artemis [^"]*"[^>]*>[\s\S]*?<\/tr>/, "<tbody>", "</tbody>");
+    out = last(out, /<li class="hitem[^"]*" data-host="artemis [^"]*"[^>]*>[\s\S]*?<\/li>/, '<ul class="hlist">', "</ul>");
+    return REFRESHED(out);
+  };
+  const top = (locator) => locator.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+
+  test("a host that moves in the order keeps its focus in view", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { edit: moved });
+    await page.goto("/?arrange=name&q=e");
+    const link = hostRow(page, "artemis").locator("a").first();
+    await link.focus();
+    const before = await link.evaluate((node) => node.getBoundingClientRect().top);
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    const now = hostRow(page, "artemis").locator("a").first();
+    await expect(now).toBeFocused();
+    await expect(now).toBeInViewport();
+    expect(before).toBeGreaterThanOrEqual(0);
+  });
+
+  test("a focused host out of view does not pull the page when it moves", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { edit: moved });
+    await page.goto("/?arrange=name&q=e");
+    const link = () => hostRow(page, "artemis").locator("a").first();
+    await link().focus();
+    const was = await top(link());
+    // Above the window, with room left to scroll down: a pull would show.
+    await page.evaluate((at) => window.scrollTo(0, at + 300), was);
+    await expect(link()).not.toBeInViewport();
+    const y = await page.evaluate(() => window.scrollY);
+    const room = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
+    expect(room).toBeGreaterThan(200);
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(link()).toBeFocused();
+    expect(await top(link())).not.toBe(was);
+    expect(await page.evaluate(() => window.scrollY)).toBe(y);
+  });
+
+  test("the search field stays in view when what is above it grows", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, {
+      edit: (html) => REFRESHED(html).replace('<form class="ptool" id="hosts"', '<div class="grown" style="height:400px"></div><form class="ptool" id="hosts"'),
+    });
+    await page.goto("/");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("artem");
+    await box.evaluate((input) => input.scrollIntoView({ block: "end" }));
+    await tick(page);
+    await expect(page.locator(".grown")).toHaveCount(1);
+    await expect(box).toBeFocused();
+    await expect(box).toBeInViewport();
+  });
+
+  for (const [what, cookie] of [
+    ["is missing", () => ""],
+    ["is empty", () => "__Host-pharos_logout_csrf="],
+    ["cannot be read", () => { throw new DOMException("refused", "SecurityError"); }],
+  ]) {
+    test(`signed in, a logout cookie that ${what} holds the swap`, async ({ page }) => {
+      await page.addInitScript(`Object.defineProperty(Document.prototype, "cookie", { get: ${cookie.toString()}, configurable: true });`);
+      await page.clock.install();
+      // A signed-in sidebar, as the server draws it, with its logout form.
+      await refreshedFleet(page, { drawn: (html) => html.replace("</aside>", '<form data-logout-form hidden></form></aside>') });
+      await page.goto("/");
+      await page.getByLabel("Search hosts").fill("artem");
+      await tick(page);
+      await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed");
+      await expect(page.locator(".top-sub")).toHaveText(SUB);
+    });
+  }
+
+  test("closing Hidden hosts reached by its link keeps it closed across a reload", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: withHidden("ok") });
+    await page.goto("/#hidden-hosts");
+    const hidden = page.locator("#hidden-hosts");
+    await expect(hidden).toHaveAttribute("open", "");
+    await hidden.locator("summary").click();
+    await expect(hidden).not.toHaveAttribute("open", "");
+    await expect(page).not.toHaveURL(/#hidden-hosts/);
+    // The choice keeps the page refreshing in place, closed; a reload after
+    // that keeps it closed too, the link's fragment being gone.
+    await tick(page);
+    await expect(page.locator(".main-in")).toHaveAttribute("data-live-swaps", "1");
+    await expect(page.locator("#hidden-hosts")).not.toHaveAttribute("open", "");
+    await page.reload();
+    await expect(page.locator("#hidden-hosts")).not.toHaveAttribute("open", "");
+  });
+
+  test("a browser that refuses cookies still refreshes in place", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(Document.prototype, "cookie", {
+        get: () => { throw new DOMException("refused", "SecurityError"); },
+        configurable: true,
+      });
+    });
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+  });
+
+  test("signing in again elsewhere is not swapped in", async ({ page }) => {
+    // The logout cookie is __Host- and needs https, so the page reads a stand-in.
+    await page.addInitScript(() => {
+      window.__cookie = "__Host-pharos_logout_csrf=first";
+      Object.defineProperty(Document.prototype, "cookie", { get: () => window.__cookie, configurable: true });
+    });
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
+    await tick(page);
+    await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed since this page loaded");
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+  });
+
   test("a browser that refuses storage still runs the page", async ({ page }) => {
     await page.addInitScript(() => {
       for (const name of ["localStorage", "sessionStorage"]) {

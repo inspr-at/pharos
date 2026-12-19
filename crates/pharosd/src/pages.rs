@@ -932,6 +932,8 @@ fn phone_item(
 }
 
 struct HostGroup<'a> {
+    /// Stable across refreshes, unlike the title: site ids are unique.
+    key: &'a str,
     icon: &'a str,
     title: &'a str,
     count_label: &'a str,
@@ -1034,8 +1036,9 @@ fn host_group(
     }
     let title = e(group.title);
     format!(
-        r#"<section class="card" data-host-group{hidden}><div class="card-head"><div class="site-title">{icon}<h2>{title}</h2><span class="count">{count}</span>{place}</div><span class="count">{right}</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="{title} hosts"><table class="fleet-table"><caption class="sr">{title} hosts and CVE status</caption>{columns}<thead><tr><th scope="col" class="host">Host</th>{services_header}<th scope="col">OS</th><th scope="col">Kernel</th><th scope="col">Contact</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>{rows}</tbody></table></div><ul class="hlist">{items}</ul></section>"#,
+        r#"<section class="card" data-host-group{hidden}><div class="card-head"><div class="site-title">{icon}<h2>{title}</h2><span class="count">{count}</span>{place}</div><span class="count">{right}</span></div><div class="table-scroll" tabindex="0" role="region" aria-label="{title} hosts" data-place="{key}"><table class="fleet-table"><caption class="sr">{title} hosts and CVE status</caption>{columns}<thead><tr><th scope="col" class="host">Host</th>{services_header}<th scope="col">OS</th><th scope="col">Kernel</th><th scope="col">Contact</th><th scope="col">Address</th><th scope="col">Security</th></tr></thead><tbody>{rows}</tbody></table></div><ul class="hlist">{items}</ul></section>"#,
         icon = icon(group.icon, ""),
+        key = e(group.key),
         count = group.count_label,
         right = group.right,
     )
@@ -1629,10 +1632,12 @@ fn fleet_html(
                         continue;
                     }
                     let count = hosts_count(rows.len());
+                    let key = format!("site:{}", section.id);
                     groups.push_str(&host_group(
                         base,
                         view,
                         HostGroup {
+                            key: &key,
                             icon: "site",
                             title: &section.name,
                             count_label: &count,
@@ -1657,6 +1662,7 @@ fn fleet_html(
                     base,
                     view,
                     HostGroup {
+                        key: "group:unlisted",
                         icon: "unlisted",
                         title: "Unlisted",
                         count_label: &count,
@@ -1692,6 +1698,7 @@ fn fleet_html(
                     base,
                     view,
                     HostGroup {
+                        key: "group:all",
                         icon: "server",
                         title: if visible == view.rows.len() {
                             "All hosts"

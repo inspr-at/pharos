@@ -33,7 +33,9 @@
     }
   };
 
-  const search = () => {
+  // Apply the search to the hosts on the page. `openHidden` says whether
+  // Hidden hosts follows the search; a live refresh keeps the reader's choice.
+  const filterHosts = (openHidden) => {
     const input = document.querySelector("[data-host-search]");
     if (!input) return;
     const query = input.value.trim().toLowerCase();
@@ -44,7 +46,7 @@
       group.hidden = !group.querySelector("[data-host]:not([hidden])");
     }
     const hiddenHosts = document.querySelector("#hidden-hosts");
-    if (hiddenHosts) hiddenHosts.open = Boolean(query && !hiddenHosts.hidden);
+    if (hiddenHosts && openHidden) hiddenHosts.open = Boolean(query && !hiddenHosts.hidden);
     const empty = document.querySelector("[data-host-empty]");
     if (empty) empty.hidden = Boolean(document.querySelector("[data-host-group]:not([hidden])"));
     const keep = (url) => {
@@ -58,12 +60,30 @@
       link.href = keep(new URL(link.href));
     }
   };
+  const search = () => filterHosts(true);
+
+  const localTimes = (scope) => {
+    for (const time of scope.querySelectorAll("time[data-local-time]")) {
+      const when = new Date(time.dateTime);
+      if (!Number.isNaN(when.getTime())) {
+        time.textContent = when.toLocaleTimeString([], { hour12: false });
+      }
+    }
+  };
 
   // One overlay outside the scrolling table. The whole strip remains a single
   // link in the tab order. Left and right explore its visible sections.
+  // A live refresh brings new strips, so the overlay and its page-wide
+  // listeners are made once and each strip is bound once.
+  let sectionTip;
   function initSectionTips() {
-    const strips = document.querySelectorAll("[data-service-strip]");
+    const strips = document.querySelectorAll("[data-service-strip]:not([data-tips])");
     if (!strips.length) return;
+    sectionTip ??= makeSectionTip();
+    for (const strip of strips) sectionTip.bind(strip);
+  }
+
+  function makeSectionTip() {
     const tip = document.createElement("div");
     tip.className = "section-tip";
     tip.id = "section-tip";
@@ -108,13 +128,14 @@
     };
     tip.addEventListener("pointerenter", () => clearTimeout(timer));
     tip.addEventListener("pointerleave", leave);
-    for (const strip of strips) {
+    function bind(strip) {
+      strip.dataset.tips = "";
       // Each section name travels once, even in a long group.
       for (const light of strip.querySelectorAll("[data-group] [data-service-light][title]")) {
         light.title = light.parentElement.dataset.group + " · " + light.title;
       }
       const marks = [...strip.querySelectorAll(".group-mark")];
-      if (marks.length < 2) continue;
+      if (marks.length < 2) return;
       for (const mark of marks) {
         mark.addEventListener("pointerenter", (event) => {
           if (event.pointerType === "mouse") show(mark);
@@ -156,6 +177,7 @@
     });
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
+    return { bind, close };
   }
 
   function initReleaseHistory() {
@@ -242,11 +264,22 @@
 
     // Derive the remaining lifetime from server time. Do not rely on the
     // normal page refresh: it pauses while typing or when the tab is hidden.
+    // A live refresh brings new blocks: their lifetime counts from the fetch.
     const expiry = new Map();
-    for (const block of document.querySelectorAll("[data-service-ttl]")) {
-      const remaining = Number(block.dataset.serviceTtl);
-      if (remaining > 0) expiry.set(block, performance.timeOrigin + remaining * 1000);
-    }
+    let timer;
+    const track = (drawnAt) => {
+      for (const block of expiry.keys()) if (!block.isConnected) expiry.delete(block);
+      for (const block of document.querySelectorAll("[data-service-ttl]")) {
+        const remaining = Number(block.dataset.serviceTtl);
+        if (remaining > 0 && !expiry.has(block)) expiry.set(block, drawnAt + remaining * 1000);
+      }
+      if (!expiry.size) return;
+      expire();
+      timer ??= setInterval(() => {
+        expire();
+        if (!expiry.size) timer = clearInterval(timer);
+      }, 1000);
+    };
     const expire = () => {
       let changed = false;
       for (const [block, deadline] of expiry) {
@@ -278,21 +311,309 @@
       // again without touching the field, its focus or its place.
       if (changed && input) filter();
     };
-    if (expiry.size) {
-      expire();
-      const timer = setInterval(() => {
-        expire();
-        if (!expiry.size) clearInterval(timer);
-      }, 1000);
-      window.addEventListener("pageshow", expire);
-      document.addEventListener("visibilitychange", expire);
+    track(performance.timeOrigin);
+    window.addEventListener("pageshow", expire);
+    document.addEventListener("visibilitychange", expire);
+    return track;
+  }
+
+  // Fleet stays live while the reader searches or has a disclosure open
+  // (PHAROS-367). The page is fetched in the background and its content is
+  // swapped around the host controls, which are never replaced: the query,
+  // focus and caret stay. Open disclosures and scroll places carry over.
+  function liveFleet(track, holds) {
+    const content = document.querySelector(".main-in");
+    const controls = content?.querySelector("form#hosts");
+    const input = controls?.querySelector("[data-host-search]");
+    if (!input) return null;
+    let pressed = false;
+    document.addEventListener("pointerdown", () => { pressed = true; }, true);
+    for (const type of ["pointerup", "pointercancel"]) {
+      document.addEventListener(type, () => { pressed = false; }, true);
     }
+    // A release can be lost when the window loses focus mid-press.
+    window.addEventListener("blur", () => { pressed = false; });
+    document.addEventListener("visibilitychange", () => { pressed = false; });
+    // Hidden hosts follows the search until the reader opens or closes it;
+    // that choice holds even while the card is gone, until the search changes.
+    let choice = location.hash === "#hidden-hosts" ? true : null;
+    document.addEventListener("click", (event) => {
+      const summary = event.target.closest?.("#hidden-hosts > summary");
+      if (!summary) return;
+      choice = !summary.parentElement.open;
+      // A link to #hidden-hosts opens it on every reload; closing it ends that.
+      if (!choice && location.hash === "#hidden-hosts") {
+        window.history.replaceState(null, "", location.pathname + location.search);
+      }
+    });
+    input.addEventListener("input", () => { choice = null; });
+    // Sign-in turns the logout cookie over. Its value never leaves the page:
+    // it only tells whether this browser signed in again since the page loaded.
+    const session = () => {
+      try {
+        const prefix = "__Host-pharos_logout_csrf=";
+        const pair = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith(prefix));
+        return pair ? pair.slice(prefix.length) : "";
+      } catch {
+        return null;
+      }
+    };
+    const loadedAs = session();
+    // Open Fleet has no sign-in to change. Signed in, a cookie the page may
+    // not read cannot show the sign-in is the same, so it counts as changed.
+    const signedIn = Boolean(document.querySelector("[data-logout-form]"));
+    const signedInAgain = () => {
+      const now = session();
+      if (signedIn && (!now || !loadedAs)) return true;
+      return now !== loadedAs;
+    };
+    // Preferences of whoever signed in since must not change from this page.
+    document.addEventListener("submit", (event) => {
+      if (event.target.id !== "visibility" || !signedInAgain()) return;
+      event.preventDefault();
+      window.location.reload();
+    }, true);
+    let failedSince = null;
+    let running = false;
+    // A selection left on the page holds the swap a little, not for ever.
+    let selectionHolds = 0;
+    let rounds = 0;
+    let swaps = 0;
+    const release = (doc) => doc.querySelector("aside.side [data-calendar-display]")?.dataset.canonical ?? "";
+    const runs = release(document);
+
+    // The reasons a full reload would wait that this refresh can keep.
+    const wanted = () =>
+      document.activeElement === input || input.value.trim() !== "" || choice !== null ||
+      Boolean(content.querySelector("details[open]"));
+    const selecting = () => {
+      const selection = document.getSelection();
+      if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+      const within = selection.getRangeAt(0).commonAncestorContainer;
+      return content.contains(within) && !controls.contains(within);
+    };
+    // A press, a dialog or anything the caller holds for: try again next
+    // minute. Checked again when the page arrives.
+    const held = () =>
+      pressed || Boolean(document.querySelector("dialog[open]")) || holds() ||
+      (selecting() && selectionHolds < 2);
+
+    const disclosure = (details) => details.id || details.className;
+    // Links compare by where they go, however the query was spelled.
+    const target = (node) => {
+      // A host table is its site, whatever the site is called now.
+      if (node.dataset.place) return "";
+      if (!node.href) return node.getAttribute("value") ?? node.getAttribute("aria-label") ?? "";
+      const url = new URL(node.href);
+      url.searchParams.sort();
+      url.search = url.searchParams.toString();
+      return url.href;
+    };
+    // What the reader is on, found again in the new content by what it is.
+    const identity = (node) => [
+      node.tagName,
+      node.dataset.place ?? "",
+      node.closest("[data-host]")?.dataset.host.split(" ")[0] ?? "",
+      node.closest("details") ? disclosure(node.closest("details")) : "",
+      node.getAttribute("class") ?? "",
+      target(node),
+    ].join("\n");
+    // Visible nodes in order, each with its identity and how many came
+    // before it with the same one: two sites may share a name.
+    const visible = (selector) => {
+      const seen = new Map();
+      return [...content.querySelectorAll(selector)].filter((node) => node.getClientRects().length).map((node) => {
+        const key = identity(node);
+        const nth = seen.get(key) ?? 0;
+        seen.set(key, nth + 1);
+        return { node, key: key + "\n" + nth };
+      });
+    };
+    // Places that scroll sideways: the host tables and, on a phone, the
+    // watchlist. Host tables carry their site, which no refresh changes.
+    const SCROLLERS = ".table-scroll, .watch-grid";
+    const scrollKeys = () => {
+      const seen = new Map();
+      return [...content.querySelectorAll(SCROLLERS)].map((node) => {
+        const base = node.dataset.place ?? node.className + "|" + (node.getAttribute("aria-label") ?? "");
+        const nth = seen.get(base) ?? 0;
+        seen.set(base, nth + 1);
+        return { node, key: base + "|" + nth };
+      });
+    };
+
+    const view = window.visualViewport;
+    // In what the reader sees (a phone keyboard shrinks it) and inside the
+    // strip or table that scrolls the element, if any.
+    const inView = (node, whole = false) => {
+      const box = node.getBoundingClientRect();
+      let [top, right, bottom, left] = view
+        ? [view.offsetTop, view.offsetLeft + view.width, view.offsetTop + view.height, view.offsetLeft]
+        : [0, window.innerWidth, window.innerHeight, 0];
+      const strip = node.parentElement?.closest(SCROLLERS);
+      if (strip) {
+        const clip = strip.getBoundingClientRect();
+        [top, right, bottom, left] = [Math.max(top, clip.top), Math.min(right, clip.right),
+          Math.min(bottom, clip.bottom), Math.max(left, clip.left)];
+      }
+      // A field is in view only with its whole height: its text and caret.
+      if (whole) return box.top >= top && box.bottom <= bottom && box.right > left && box.left < right;
+      return box.bottom > top && box.right > left && box.top < bottom && box.left < right;
+    };
+    const lift = () => {
+      const note = content.querySelector("[data-refresh-failed]");
+      if (!note || !view) return;
+      const covered = Math.max(0, window.innerHeight - view.height - view.offsetTop);
+      note.style.setProperty("--keyboard", covered + "px");
+    };
+    view?.addEventListener("resize", lift);
+    view?.addEventListener("scroll", lift);
+
+    const stale = (headline, detail) => {
+      failedSince ??= new Date();
+      let note = content.querySelector("[data-refresh-failed]");
+      if (!note) {
+        note = document.createElement("div");
+        note.className = "notice";
+        note.setAttribute("role", "status");
+        note.dataset.refreshFailed = "";
+        const svg = "http://www.w3.org/2000/svg";
+        const icon = document.createElementNS(svg, "svg");
+        for (const [name, value] of Object.entries({
+          class: "icon", fill: "none", stroke: "currentColor", "stroke-width": "2",
+          "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
+        })) icon.setAttribute(name, value);
+        icon.append(document.createElementNS(svg, "use"));
+        icon.firstChild.setAttribute("href", "#i-stale");
+        const text = document.createElement("div");
+        text.append(document.createElement("strong"), document.createElement("span"));
+        text.lastChild.className = "nsub";
+        note.append(icon, text);
+        // Fixed to the foot of the window: in view wherever the reader is,
+        // clear of the menu at the top, and moving nothing. A phone keyboard
+        // covers the foot of the layout, so the note rides above it.
+        content.append(note);
+        lift();
+      }
+      note.querySelector("strong").textContent = headline ?? "Couldn't refresh since " +
+        failedSince.toLocaleTimeString([], { hour12: false }) + ". The status shown may be out of date.";
+      note.querySelector(".nsub").textContent = detail ??
+        "Pharos tries again every minute. Reload the page to see the latest.";
+    };
+
+    const swap = (doc, next, drawnAt) => {
+      const opened = new Map();
+      for (const details of content.querySelectorAll("details")) opened.set(disclosure(details), details.open);
+      const scrolled = new Map(scrollKeys().map(({ node, key }) => [key, node.scrollLeft]));
+      const active = document.activeElement;
+      const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
+        ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
+      const focusShown = focus ? inView(active) : false;
+      // The kept search field can move too, when what is above it grows.
+      const typing = controls.contains(active) && inView(active, true) ? active : null;
+      const y = window.scrollY;
+      sectionTip?.close();
+
+      const nodes = [...next.childNodes].map((node) =>
+        node.nodeType === Node.ELEMENT_NODE && node.matches("form#hosts") ? controls : document.adoptNode(node));
+      const at = nodes.indexOf(controls);
+      for (const node of [...content.childNodes]) if (node !== controls) node.remove();
+      controls.before(...nodes.slice(0, at));
+      controls.after(...nodes.slice(at + 1));
+      // The selected CVE and other server-kept fields follow the new page;
+      // the search and arrange controls stay the reader's.
+      const kept = next.querySelector("form#hosts");
+      for (const field of controls.querySelectorAll("input[type=hidden]")) field.remove();
+      controls.prepend(...[...kept.querySelectorAll("input[type=hidden]")].map((field) => document.adoptNode(field)));
+
+      // Bind the new content before anything that could stop half way.
+      localTimes(content);
+      initSectionTips();
+      track(drawnAt);
+
+      for (const details of content.querySelectorAll("details")) {
+        const key = disclosure(details);
+        if (details.id === "hidden-hosts") {
+          if (choice !== null) details.open = choice;
+        } else if (opened.has(key)) {
+          details.open = opened.get(key);
+        }
+      }
+      filterHosts(choice === null);
+      for (const { node, key } of scrollKeys()) {
+        const left = scrolled.get(key);
+        if (left) node.scrollLeft = left;
+      }
+      window.scrollTo(window.scrollX, y);
+      if (typing && !inView(typing, true)) typing.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (focus) {
+        for (const { node, key } of visible(focus.split("\n")[0])) {
+          if (key !== focus) continue;
+          node.focus({ preventScroll: true });
+          if (document.activeElement !== node) continue;
+          // A host or a card can move when the order follows its state. The
+          // page stays where the reader left it; only what was in focus and
+          // in view is brought back into view, the least way.
+          if (focusShown && !inView(node)) node.scrollIntoView({ block: "nearest", inline: "nearest" });
+          break;
+        }
+      }
+    };
+
+    const refresh = async () => {
+      if (running) return;
+      running = true;
+      // Lifetimes count from the request: the page was drawn after it left.
+      const started = Date.now();
+      try {
+        // A request that hangs would hold every later refresh, so it ends.
+        const response = await fetch(window.location.href, {
+          credentials: "same-origin", cache: "no-store", headers: { Accept: "text/html" },
+          signal: AbortSignal.timeout?.(20_000),
+        });
+        // A sign-in page or an error is not the Fleet.
+        const doc = response.ok && !response.redirected
+          ? new DOMParser().parseFromString(await response.text(), "text/html")
+          : null;
+        const next = doc?.querySelector(".main-in");
+        if (!next?.querySelector(":scope > form#hosts [data-host-search]")) {
+          stale();
+          return;
+        }
+        // Someone signed in since: this page is not theirs. Reload.
+        if (signedInAgain()) {
+          stale("Your sign-in changed since this page loaded, or can't be confirmed.", "Reload the page to go on.");
+          return;
+        }
+        // A new release may draw what this script does not know.
+        if (release(doc) !== runs) {
+          stale("Pharos was updated since this page loaded.", "Reload the page to see the latest.");
+          return;
+        }
+        // The reader may have started something while the page was on its way.
+        if (document.visibilityState !== "visible" || held()) {
+          if (selecting()) selectionHolds++;
+          return;
+        }
+        swap(doc, next, started);
+        content.dataset.liveSwaps = String(++swaps);
+        failedSince = null;
+        selectionHolds = 0;
+      } catch {
+        stale();
+      } finally {
+        running = false;
+        content.dataset.liveRounds = String(++rounds);
+      }
+    };
+
+    return { wanted, held, refresh, selecting, hold: () => { if (selecting()) selectionHolds++; } };
   }
 
   document.addEventListener("DOMContentLoaded", () => {
     showTheme();
     initReleaseHistory();
-    initHostDash();
+    const track = initHostDash();
     for (const button of document.querySelectorAll("[data-set-theme]")) {
       button.addEventListener("click", () => {
         root.dataset.theme = button.dataset.setTheme;
@@ -308,17 +629,14 @@
       menu.setAttribute("aria-expanded", String(open));
     });
 
-    for (const time of document.querySelectorAll("time[data-local-time]")) {
-      const when = new Date(time.dateTime);
-      if (!Number.isNaN(when.getTime())) {
-        time.textContent = when.toLocaleTimeString([], { hour12: false });
-      }
-    }
+    localTimes(document);
 
     document.querySelector("[data-host-search]")?.addEventListener("input", search);
     const hiddenHosts = document.querySelector("#hidden-hosts");
     if (hiddenHosts && location.hash === "#hidden-hosts") hiddenHosts.open = true;
-    document.querySelector("#visibility")?.addEventListener("submit", (event) => {
+    // Delegated: a live refresh replaces the preferences form.
+    document.addEventListener("submit", (event) => {
+      if (event.target.id !== "visibility") return;
       event.target.elements.q.value = document.querySelector("[data-host-search]").value.trim();
     });
 
@@ -329,9 +647,11 @@
     });
 
     // Selecting a card loads the same page, so keep the reader where they were.
-    for (const link of document.querySelectorAll("[data-keep-scroll]")) {
-      link.addEventListener("click", () => store("sessionStorage", SCROLL_KEY, String(window.scrollY)));
-    }
+    document.addEventListener("click", (event) => {
+      if (event.target.closest?.("[data-keep-scroll]")) {
+        store("sessionStorage", SCROLL_KEY, String(window.scrollY));
+      }
+    });
     const scroll = stored("sessionStorage", SCROLL_KEY);
     if (scroll !== null) {
       try {
@@ -347,8 +667,19 @@
       document.querySelector("[data-service-search]")?.value ||
       document.querySelector("details[open], dialog[open]") ||
       side?.classList.contains("open");
+    // Anything else that holds a full reload holds this refresh too.
+    const live = liveFleet(track, () =>
+      (document.activeElement?.matches("input, select") &&
+        !document.activeElement.matches("[data-host-search]")) ||
+      side?.classList.contains("open"));
     setInterval(() => {
-      if (document.visibilityState === "visible" && !busy()) window.location.reload();
+      if (document.visibilityState !== "visible") return;
+      if (live?.wanted()) {
+        if (live.held()) live.hold();
+        else live.refresh();
+      } else if (!busy()) {
+        window.location.reload();
+      }
     }, REFRESH_MS);
   });
 })();
