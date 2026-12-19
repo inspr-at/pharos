@@ -363,7 +363,8 @@
     const signedIn = Boolean(document.querySelector("[data-logout-form]"));
     const signedInAgain = () => {
       const now = session();
-      return now === null ? signedIn : now !== loadedAs;
+      if (signedIn && (!now || !loadedAs)) return true;
+      return now !== loadedAs;
     };
     // Preferences of whoever signed in since must not change from this page.
     document.addEventListener("submit", (event) => {
@@ -487,7 +488,11 @@
       const active = document.activeElement;
       const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
         ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
-      const focusTop = focus ? active.getBoundingClientRect().top : 0;
+      const inView = (node) => {
+        const box = node.getBoundingClientRect();
+        return box.bottom > 0 && box.right > 0 && box.top < window.innerHeight && box.left < window.innerWidth;
+      };
+      const focusShown = focus ? inView(active) : false;
       const y = window.scrollY;
       sectionTip?.close();
 
@@ -527,9 +532,10 @@
           if (key !== focus) continue;
           node.focus({ preventScroll: true });
           if (document.activeElement !== node) continue;
-          // A host can move when the order follows its state: keep the one
-          // in focus where the reader had it in the window.
-          window.scrollBy(0, node.getBoundingClientRect().top - focusTop);
+          // A host or a card can move when the order follows its state. The
+          // page stays where the reader left it; only what was in focus and
+          // in view is brought back into view, the least way.
+          if (focusShown && !inView(node)) node.scrollIntoView({ block: "nearest", inline: "nearest" });
           break;
         }
       }
@@ -557,7 +563,7 @@
         }
         // Someone signed in since: this page is not theirs. Reload.
         if (signedInAgain()) {
-          stale("You signed in again since this page loaded.", "Reload the page to go on.");
+          stale("Your sign-in changed since this page loaded, or can't be confirmed.", "Reload the page to go on.");
           return;
         }
         // A new release may draw what this script does not know.

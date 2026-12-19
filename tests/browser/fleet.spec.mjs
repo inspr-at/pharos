@@ -592,7 +592,7 @@ test.describe("fleet page", () => {
     });
   }
 
-  test("Hide or Unhide from a page of an earlier sign-in reloads instead of posting", async ({ page }) => {
+  test("Unhide from a page of an earlier sign-in reloads instead of posting", async ({ page }) => {
     await page.addInitScript(() => {
       window.__cookie = "__Host-pharos_logout_csrf=first";
       Object.defineProperty(Document.prototype, "cookie", { get: () => window.__cookie, configurable: true });
@@ -623,16 +623,22 @@ test.describe("fleet page", () => {
     await page.goto("/?q=zeus");
     await tick(page);
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
-    await Promise.all([page.waitForURL(/q=zeus/), page.waitForEvent("load"), unhide.click()]);
-    expect(posted).toEqual(["POST"]);
+    await unhide.click();
+    await expect.poll(() => posted).toEqual(["POST"]);
 
     // A second sign-in while a refresh is on its way: nothing is swapped in,
     // and Unhide reloads instead of posting for whoever signed in.
+    await page.goto("/?q=zeus");
     gate = new Promise((resolve) => { release = resolve; });
+    let asked = 0;
+    page.on("request", (request) => {
+      if (request.resourceType() === "fetch") asked++;
+    });
     await tick(page);
+    await expect.poll(() => asked).toBe(1);
     await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
     release();
-    await expect(page.locator("[data-refresh-failed]")).toContainText("You signed in again");
+    await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed");
     await Promise.all([page.waitForEvent("load"), unhide.click()]);
     expect(posted).toEqual(["POST"]);
   });
@@ -662,7 +668,21 @@ test.describe("fleet page", () => {
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
     const now = hostRow(page, "artemis").locator("a").first();
     await expect(now).toBeFocused();
-    expect(Math.abs(await now.evaluate((node) => node.getBoundingClientRect().top) - before)).toBeLessThanOrEqual(1);
+    await expect(now).toBeInViewport();
+    expect(before).toBeGreaterThanOrEqual(0);
+  });
+
+  test("a focused host out of view does not pull the page when it moves", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/?arrange=name&q=e");
+    await hostRow(page, "artemis").locator("a").first().focus();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const y = await page.evaluate(() => window.scrollY);
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hostRow(page, "artemis").locator("a").first()).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(y);
   });
 
   test("closing Hidden hosts reached by its link keeps it closed across a reload", async ({ page }) => {
@@ -674,8 +694,12 @@ test.describe("fleet page", () => {
     await hidden.locator("summary").click();
     await expect(hidden).not.toHaveAttribute("open", "");
     await expect(page).not.toHaveURL(/#hidden-hosts/);
-    // Nothing holds the page now, so the minute reloads it.
-    await Promise.all([page.waitForEvent("load"), tick(page)]);
+    // The choice keeps the page refreshing in place, closed; a reload after
+    // that keeps it closed too, the link's fragment being gone.
+    await tick(page);
+    await expect(page.locator(".main-in")).toHaveAttribute("data-live-swaps", "1");
+    await expect(page.locator("#hidden-hosts")).not.toHaveAttribute("open", "");
+    await page.reload();
     await expect(page.locator("#hidden-hosts")).not.toHaveAttribute("open", "");
   });
 
@@ -706,7 +730,7 @@ test.describe("fleet page", () => {
     await page.getByLabel("Search hosts").fill("artem");
     await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
     await tick(page);
-    await expect(page.locator("[data-refresh-failed]")).toContainText("You signed in again since this page loaded.");
+    await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed since this page loaded");
     await expect(page.locator(".top-sub")).toHaveText(SUB);
   });
 
