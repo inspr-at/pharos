@@ -603,8 +603,10 @@ test.describe("fleet page", () => {
       .replace('id="hidden-hosts">', 'id="hidden-hosts" open>')
       .replace('<span class="zeus-status">ok</span>', '<span class="zeus-status">ok</span><button form="visibility" type="submit" name="unhide" value="zeus">Unhide</button>');
     const posted = [];
+    const bodies = [];
     await page.route("**/fleet/visibility", async (route) => {
       posted.push(route.request().method());
+      bodies.push(new URLSearchParams(route.request().postData() ?? ""));
       await route.fulfill({ status: 303, headers: { location: "/?q=zeus" } });
     });
     let release;
@@ -623,8 +625,12 @@ test.describe("fleet page", () => {
     await page.goto("/?q=zeus");
     await tick(page);
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    // The search as it is now goes with the post, not the one drawn.
+    await page.getByLabel("Search hosts").fill("zeu");
     await unhide.click();
     await expect.poll(() => posted).toEqual(["POST"]);
+    expect(bodies[0].get("unhide")).toBe("zeus");
+    expect(bodies[0].get("q")).toBe("zeu");
 
     // A second sign-in while a refresh is on its way: nothing is swapped in,
     // and Unhide reloads instead of posting for whoever signed in.
@@ -681,9 +687,12 @@ test.describe("fleet page", () => {
     const link = () => hostRow(page, "artemis").locator("a").first();
     await link().focus();
     const was = await top(link());
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    // Above the window, with room left to scroll down: a pull would show.
+    await page.evaluate((at) => window.scrollTo(0, at + 300), was);
     await expect(link()).not.toBeInViewport();
     const y = await page.evaluate(() => window.scrollY);
+    const room = await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight - window.scrollY);
+    expect(room).toBeGreaterThan(200);
     await tick(page);
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
     await expect(link()).toBeFocused();

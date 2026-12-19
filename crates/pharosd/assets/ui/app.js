@@ -401,6 +401,8 @@
     const disclosure = (details) => details.id || details.className;
     // Links compare by where they go, however the query was spelled.
     const target = (node) => {
+      // A host table is its site, whatever the site is called now.
+      if (node.dataset.place) return "";
       if (!node.href) return node.getAttribute("value") ?? node.getAttribute("aria-label") ?? "";
       const url = new URL(node.href);
       url.searchParams.sort();
@@ -441,6 +443,21 @@
     };
 
     const view = window.visualViewport;
+    // In what the reader sees (a phone keyboard shrinks it) and inside the
+    // strip or table that scrolls the element, if any.
+    const inView = (node) => {
+      const box = node.getBoundingClientRect();
+      let [top, right, bottom, left] = view
+        ? [view.offsetTop, view.offsetLeft + view.width, view.offsetTop + view.height, view.offsetLeft]
+        : [0, window.innerWidth, window.innerHeight, 0];
+      const strip = node.parentElement?.closest(SCROLLERS);
+      if (strip) {
+        const clip = strip.getBoundingClientRect();
+        [top, right, bottom, left] = [Math.max(top, clip.top), Math.min(right, clip.right),
+          Math.min(bottom, clip.bottom), Math.max(left, clip.left)];
+      }
+      return box.bottom > top && box.right > left && box.top < bottom && box.left < right;
+    };
     const lift = () => {
       const note = content.querySelector("[data-refresh-failed]");
       if (!note || !view) return;
@@ -480,6 +497,15 @@
         failedSince.toLocaleTimeString([], { hour12: false }) + ". The status shown may be out of date.";
       note.querySelector(".nsub").textContent = detail ??
         "Pharos tries again every minute. Reload the page to see the latest.";
+      // The note must not cover what the reader is on, say the search field.
+      const on = document.activeElement;
+      if (on && on !== document.body && content.contains(on) && !note.contains(on) && inView(on)) {
+        const a = on.getBoundingClientRect();
+        const b = note.getBoundingClientRect();
+        if (a.bottom > b.top && a.top < b.bottom && a.right > b.left && a.left < b.right) {
+          window.scrollBy(0, a.bottom - b.top + 8);
+        }
+      }
     };
 
     const swap = (doc, next, drawnAt) => {
@@ -489,18 +515,6 @@
       const active = document.activeElement;
       const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
         ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
-      // In the window and inside the strip or table that scrolls it, if any.
-      const inView = (node) => {
-        const box = node.getBoundingClientRect();
-        let [top, right, bottom, left] = [0, window.innerWidth, window.innerHeight, 0];
-        const strip = node.parentElement?.closest(SCROLLERS);
-        if (strip) {
-          const clip = strip.getBoundingClientRect();
-          [top, right, bottom, left] = [Math.max(top, clip.top), Math.min(right, clip.right),
-            Math.min(bottom, clip.bottom), Math.max(left, clip.left)];
-        }
-        return box.bottom > top && box.right > left && box.top < bottom && box.left < right;
-      };
       const focusShown = focus ? inView(active) : false;
       // The kept search field can move too, when what is above it grows.
       const typing = controls.contains(active) && inView(active) ? active : null;
