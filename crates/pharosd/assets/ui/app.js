@@ -339,14 +339,25 @@
     let choice = location.hash === "#hidden-hosts" ? true : null;
     document.addEventListener("click", (event) => {
       const summary = event.target.closest?.("#hidden-hosts > summary");
-      if (summary) choice = !summary.parentElement.open;
+      if (!summary) return;
+      choice = !summary.parentElement.open;
+      // A link to #hidden-hosts opens it on every reload; closing it ends that.
+      if (!choice && location.hash === "#hidden-hosts") {
+        window.history.replaceState(null, "", location.pathname + location.search);
+      }
     });
     input.addEventListener("input", () => { choice = null; });
     // Sign-in turns the logout cookie over. Its value never leaves the page:
     // it only tells whether this browser signed in again since the page loaded.
-    const session = () =>
-      document.cookie.split(";").map((part) => part.trim())
-        .find((part) => part.startsWith("__Host-pharos_logout_csrf=")) ?? "";
+    const session = () => {
+      try {
+        return document.cookie.split(";").map((part) => part.trim())
+          .find((part) => part.startsWith("__Host-pharos_logout_csrf=")) ?? "";
+      } catch {
+        // A browser that refuses cookies has no sign-in to change.
+        return "";
+      }
+    };
     const loadedAs = session();
     const signedInAgain = () => session() !== loadedAs;
     // Preferences of whoever signed in since must not change from this page.
@@ -422,6 +433,16 @@
       });
     };
 
+    const view = window.visualViewport;
+    const lift = () => {
+      const note = content.querySelector("[data-refresh-failed]");
+      if (!note || !view) return;
+      const covered = Math.max(0, window.innerHeight - view.height - view.offsetTop);
+      note.style.setProperty("--keyboard", covered + "px");
+    };
+    view?.addEventListener("resize", lift);
+    view?.addEventListener("scroll", lift);
+
     const stale = (headline, detail) => {
       failedSince ??= new Date();
       let note = content.querySelector("[data-refresh-failed]");
@@ -443,8 +464,10 @@
         text.lastChild.className = "nsub";
         note.append(icon, text);
         // Fixed to the foot of the window: in view wherever the reader is,
-        // clear of the menu at the top, and moving nothing.
+        // clear of the menu at the top, and moving nothing. A phone keyboard
+        // covers the foot of the layout, so the note rides above it.
         content.append(note);
+        lift();
       }
       note.querySelector("strong").textContent = headline ?? "Couldn't refresh since " +
         failedSince.toLocaleTimeString([], { hour12: false }) + ". The status shown may be out of date.";

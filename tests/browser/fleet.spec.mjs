@@ -496,6 +496,12 @@ test.describe("fleet page", () => {
     await expect(note).toBeInViewport();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(note).toBeInViewport();
+    // On a desktop it sits beside the sidebar, clear of Sign out.
+    if (!phone(page)) {
+      const side = await page.locator("aside.side").boundingBox();
+      const box = await note.boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(side.x + side.width);
+    }
     // It leaves the menu free on a phone.
     if (phone(page)) {
       await page.getByRole("button", { name: "Menu" }).click();
@@ -581,6 +587,62 @@ test.describe("fleet page", () => {
       await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
     });
   }
+
+  test("Hide or Unhide from a page of an earlier sign-in reloads instead of posting", async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__cookie = "__Host-pharos_logout_csrf=first";
+      Object.defineProperty(Document.prototype, "cookie", { get: () => window.__cookie, configurable: true });
+    });
+    const form = '<form id="visibility" action="/fleet/visibility" method="post" hidden><input type="hidden" name="q" value=""></form>';
+    const drawn = (html) => withHidden("ok")(html).replace('<p class="host-empty"', form + '<p class="host-empty"')
+      .replace('<span class="zeus-status">ok</span>', '<span class="zeus-status">ok</span><button form="visibility" type="submit" name="unhide" value="zeus">Unhide</button>');
+    const posted = [];
+    await page.route("**/fleet/visibility", async (route) => {
+      posted.push(route.request().method());
+      await route.fulfill({ status: 303, headers: { location: "/" } });
+    });
+    await page.route((url) => url.pathname === "/", async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: drawn(await response.text()) });
+    });
+    await page.goto("/#hidden-hosts");
+    // Under the same sign-in, Unhide posts.
+    await page.getByRole("button", { name: "Unhide" }).click();
+    await expect.poll(() => posted).toEqual(["POST"]);
+    await page.goto("/#hidden-hosts");
+    await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
+    await Promise.all([page.waitForEvent("load"), page.getByRole("button", { name: "Unhide" }).click()]);
+    expect(posted).toEqual(["POST"]);
+  });
+
+  test("closing Hidden hosts reached by its link keeps it closed across a reload", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: withHidden("ok") });
+    await page.goto("/#hidden-hosts");
+    const hidden = page.locator("#hidden-hosts");
+    await expect(hidden).toHaveAttribute("open", "");
+    await hidden.locator("summary").click();
+    await expect(hidden).not.toHaveAttribute("open", "");
+    await expect(page).not.toHaveURL(/#hidden-hosts/);
+    // Nothing holds the page now, so the minute reloads it.
+    await Promise.all([page.waitForEvent("load"), tick(page)]);
+    await expect(page.locator("#hidden-hosts")).not.toHaveAttribute("open", "");
+  });
+
+  test("a browser that refuses cookies still refreshes in place", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(Document.prototype, "cookie", {
+        get: () => { throw new DOMException("refused", "SecurityError"); },
+        configurable: true,
+      });
+    });
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+  });
 
   test("signing in again elsewhere is not swapped in", async ({ page }) => {
     // The logout cookie is __Host- and needs https, so the page reads a stand-in.
