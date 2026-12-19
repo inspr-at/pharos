@@ -331,43 +331,66 @@
     for (const type of ["pointerup", "pointercancel"]) {
       document.addEventListener(type, () => { pressed = false; }, true);
     }
+    // Hidden hosts follows the search until the reader opens or closes it.
+    let chosen = location.hash === "#hidden-hosts";
+    document.addEventListener("click", (event) => {
+      if (event.target.closest?.("#hidden-hosts > summary")) chosen = true;
+    });
+    input.addEventListener("input", () => { chosen = false; });
     let failedSince = null;
     let running = false;
-    // Who is signed in and which release runs. When either changes, this
-    // page's account, menu and preferences no longer match: reload instead.
-    const sideOf = (doc) => [
-      doc.querySelector("aside.side .side-name")?.textContent ?? "",
-      doc.querySelector("aside.side [data-calendar-display]")?.dataset.canonical ?? "",
-    ].join("\n");
-    const side = sideOf(document);
+    // A selection left on the page holds the swap a little, not for ever.
+    let selectionHolds = 0;
+    let rounds = 0;
+    const release = (doc) => doc.querySelector("aside.side [data-calendar-display]")?.dataset.canonical ?? "";
+    const runs = release(document);
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
       document.activeElement === input || input.value.trim() !== "" ||
       Boolean(content.querySelector("details[open]"));
-    // A press, a text selection, a dialog or anything the caller holds for:
-    // try again next minute. Checked again when the page arrives.
-    const held = () => {
-      if (pressed || document.querySelector("dialog[open]") || holds()) return true;
+    const selecting = () => {
       const selection = document.getSelection();
       if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
       const within = selection.getRangeAt(0).commonAncestorContainer;
       return content.contains(within) && !controls.contains(within);
     };
+    // A press, a dialog or anything the caller holds for: try again next
+    // minute. Checked again when the page arrives.
+    const held = () =>
+      pressed || Boolean(document.querySelector("dialog[open]")) || holds() ||
+      (selecting() && selectionHolds < 2);
 
     const disclosure = (details) => details.id || details.className;
+    // Links compare by where they go, however the query was spelled.
+    const target = (node) => {
+      if (!node.href) return node.getAttribute("value") ?? node.getAttribute("aria-label") ?? "";
+      const url = new URL(node.href);
+      url.searchParams.sort();
+      url.search = url.searchParams.toString();
+      return url.href;
+    };
     // What the reader is on, found again in the new content by what it is.
-    const identity = (node) => ({
-      tag: node.tagName,
-      host: node.closest("[data-host]")?.dataset.host.split(" ")[0] ?? "",
-      details: node.closest("details") ? disclosure(node.closest("details")) : "",
-      kind: node.getAttribute("class") ?? "",
-      target: node.href ?? node.getAttribute("value") ?? node.getAttribute("aria-label") ?? "",
-    });
-    const same = (a, b) => Object.keys(a).every((key) => a[key] === b[key]);
+    const identity = (node) => [
+      node.tagName,
+      node.closest("[data-host]")?.dataset.host.split(" ")[0] ?? "",
+      node.closest("details") ? disclosure(node.closest("details")) : "",
+      node.getAttribute("class") ?? "",
+      target(node),
+    ].join("\n");
+    // Visible nodes in order, each with its identity and how many came
+    // before it with the same one: two sites may share a name.
+    const visible = (selector) => {
+      const seen = new Map();
+      return [...content.querySelectorAll(selector)].filter((node) => node.getClientRects().length).map((node) => {
+        const key = identity(node);
+        const nth = seen.get(key) ?? 0;
+        seen.set(key, nth + 1);
+        return { node, key: key + "\n" + nth };
+      });
+    };
     // Places that scroll sideways: the host tables and, on a phone, the watchlist.
-    const scrollers = () => content.querySelectorAll(".table-scroll, .watch-grid");
-    const place = (node, index) => node.className + "|" + (node.getAttribute("aria-label") ?? index);
+    const SCROLLERS = ".table-scroll, .watch-grid";
 
     const stale = (headline, detail) => {
       failedSince ??= new Date();
@@ -389,8 +412,8 @@
         text.append(document.createElement("strong"), document.createElement("span"));
         text.lastChild.className = "nsub";
         note.append(icon, text);
-        // Above the host controls and sticky, so it shows wherever the reader is.
-        controls.before(note);
+        // Fixed to the window: in view wherever the reader is, moving nothing.
+        content.append(note);
       }
       note.querySelector("strong").textContent = headline ?? "Couldn't refresh since " +
         failedSince.toLocaleTimeString([], { hour12: false }) + ". The status shown may be out of date.";
@@ -398,14 +421,13 @@
         "Pharos tries again every minute. Reload the page to see the latest.";
     };
 
-    const swap = (next, drawnAt) => {
+    const swap = (doc, next, drawnAt) => {
       const opened = new Map();
       for (const details of content.querySelectorAll("details")) opened.set(disclosure(details), details.open);
-      const scrolled = new Map();
-      [...scrollers()].forEach((node, i) => scrolled.set(place(node, i), node.scrollLeft));
+      const scrolled = new Map(visible(SCROLLERS).map(({ node, key }) => [key, node.scrollLeft]));
       const active = document.activeElement;
       const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
-        ? identity(active) : null;
+        ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
       const y = window.scrollY;
       sectionTip?.close();
 
@@ -415,27 +437,28 @@
       for (const node of [...content.childNodes]) if (node !== controls) node.remove();
       controls.before(...nodes.slice(0, at));
       controls.after(...nodes.slice(at + 1));
+      // The content now belongs to whoever this browser is signed in as.
+      const name = document.querySelector("aside.side .side-name");
+      const signedIn = doc.querySelector("aside.side .side-name");
+      if (name && signedIn) name.textContent = signedIn.textContent;
 
       // Bind the new content before anything that could stop half way.
       localTimes(content);
       initSectionTips();
       track(drawnAt);
 
-      let carried = true;
       for (const details of content.querySelectorAll("details")) {
         const key = disclosure(details);
-        if (opened.has(key)) details.open = opened.get(key);
-        else if (details.id === "hidden-hosts") carried = false;
+        if (opened.has(key) && (details.id !== "hidden-hosts" || chosen)) details.open = opened.get(key);
       }
-      filterHosts(!carried);
-      [...scrollers()].forEach((node, i) => {
-        const left = scrolled.get(place(node, i));
+      filterHosts(!chosen);
+      for (const { node, key } of visible(SCROLLERS)) {
+        const left = scrolled.get(key);
         if (left) node.scrollLeft = left;
-      });
+      }
       if (focus) {
-        // A host has a table row and a phone item: take the one that shows.
-        for (const node of content.querySelectorAll(focus.tag)) {
-          if (!node.getClientRects().length || !same(identity(node), focus)) continue;
+        for (const { node, key } of visible(focus.split("\n")[0])) {
+          if (key !== focus) continue;
           node.focus({ preventScroll: true });
           if (document.activeElement === node) break;
         }
@@ -463,23 +486,28 @@
           stale();
           return;
         }
-        if (sideOf(doc) !== side) {
-          stale("Pharos has changed since this page loaded.",
-            "The sign-in or the release is different. Reload the page to go on.");
+        // A new release may draw what this script does not know.
+        if (release(doc) !== runs) {
+          stale("Pharos was updated since this page loaded.", "Reload the page to see the latest.");
           return;
         }
         // The reader may have started something while the page was on its way.
-        if (document.visibilityState !== "visible" || held()) return;
-        swap(next, started);
+        if (document.visibilityState !== "visible" || held()) {
+          if (selecting()) selectionHolds++;
+          return;
+        }
+        swap(doc, next, started);
         failedSince = null;
+        selectionHolds = 0;
       } catch {
         stale();
       } finally {
         running = false;
+        content.dataset.liveRounds = String(++rounds);
       }
     };
 
-    return { wanted, held, refresh };
+    return { wanted, held, refresh, selecting, hold: () => { if (selecting()) selectionHolds++; } };
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -547,7 +575,8 @@
     setInterval(() => {
       if (document.visibilityState !== "visible") return;
       if (live?.wanted()) {
-        if (!live.held()) live.refresh();
+        if (live.held()) live.hold();
+        else live.refresh();
       } else if (!busy()) {
         window.location.reload();
       }
