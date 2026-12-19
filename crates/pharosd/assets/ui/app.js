@@ -354,12 +354,17 @@
         return document.cookie.split(";").map((part) => part.trim())
           .find((part) => part.startsWith("__Host-pharos_logout_csrf=")) ?? "";
       } catch {
-        // A browser that refuses cookies has no sign-in to change.
-        return "";
+        return null;
       }
     };
     const loadedAs = session();
-    const signedInAgain = () => session() !== loadedAs;
+    // Open Fleet has no sign-in to change. Signed in, a cookie the page may
+    // not read cannot show the sign-in is the same, so it counts as changed.
+    const signedIn = Boolean(document.querySelector("[data-logout-form]"));
+    const signedInAgain = () => {
+      const now = session();
+      return now === null ? signedIn : now !== loadedAs;
+    };
     // Preferences of whoever signed in since must not change from this page.
     document.addEventListener("submit", (event) => {
       if (event.target.id !== "visibility" || !signedInAgain()) return;
@@ -377,7 +382,7 @@
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
-      document.activeElement === input || input.value.trim() !== "" ||
+      document.activeElement === input || input.value.trim() !== "" || choice !== null ||
       Boolean(content.querySelector("details[open]"));
     const selecting = () => {
       const selection = document.getSelection();
@@ -482,6 +487,7 @@
       const active = document.activeElement;
       const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
         ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
+      const focusTop = focus ? active.getBoundingClientRect().top : 0;
       const y = window.scrollY;
       sectionTip?.close();
 
@@ -515,14 +521,18 @@
         const left = scrolled.get(key);
         if (left) node.scrollLeft = left;
       }
+      window.scrollTo(window.scrollX, y);
       if (focus) {
         for (const { node, key } of visible(focus.split("\n")[0])) {
           if (key !== focus) continue;
           node.focus({ preventScroll: true });
-          if (document.activeElement === node) break;
+          if (document.activeElement !== node) continue;
+          // A host can move when the order follows its state: keep the one
+          // in focus where the reader had it in the window.
+          window.scrollBy(0, node.getBoundingClientRect().top - focusTop);
+          break;
         }
       }
-      window.scrollTo(window.scrollX, y);
     };
 
     const refresh = async () => {

@@ -496,11 +496,15 @@ test.describe("fleet page", () => {
     await expect(note).toBeInViewport();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(note).toBeInViewport();
-    // On a desktop it sits beside the sidebar, clear of Sign out.
+    // On a desktop it sits beside the sidebar, clear of Sign out, even in
+    // the narrowest window that still has one.
     if (!phone(page)) {
+      const size = page.viewportSize();
+      await page.setViewportSize({ width: 912, height: size.height });
       const side = await page.locator("aside.side").boundingBox();
       const box = await note.boundingBox();
       expect(box.x).toBeGreaterThanOrEqual(side.x + side.width);
+      await page.setViewportSize(size);
     }
     // It leaves the menu free on a phone.
     if (phone(page)) {
@@ -594,25 +598,71 @@ test.describe("fleet page", () => {
       Object.defineProperty(Document.prototype, "cookie", { get: () => window.__cookie, configurable: true });
     });
     const form = '<form id="visibility" action="/fleet/visibility" method="post" hidden><input type="hidden" name="q" value=""></form>';
+    // Drawn open, as the server draws it for a matching search.
     const drawn = (html) => withHidden("ok")(html).replace('<p class="host-empty"', form + '<p class="host-empty"')
+      .replace('id="hidden-hosts">', 'id="hidden-hosts" open>')
       .replace('<span class="zeus-status">ok</span>', '<span class="zeus-status">ok</span><button form="visibility" type="submit" name="unhide" value="zeus">Unhide</button>');
     const posted = [];
     await page.route("**/fleet/visibility", async (route) => {
       posted.push(route.request().method());
-      await route.fulfill({ status: 303, headers: { location: "/" } });
+      await route.fulfill({ status: 303, headers: { location: "/?q=zeus" } });
     });
+    let release;
+    let gate = Promise.resolve();
+    await page.clock.install();
     await page.route((url) => url.pathname === "/", async (route) => {
       const response = await route.fetch();
-      await route.fulfill({ response, body: drawn(await response.text()) });
+      const fetched = route.request().resourceType() === "fetch";
+      if (fetched) await gate;
+      const body = drawn(await response.text());
+      await route.fulfill({ response, body: fetched ? REFRESHED(body) : body });
     });
-    await page.goto("/#hidden-hosts");
-    // Under the same sign-in, Unhide posts.
-    await page.getByRole("button", { name: "Unhide" }).click();
-    await expect.poll(() => posted).toEqual(["POST"]);
-    await page.goto("/#hidden-hosts");
-    await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
-    await Promise.all([page.waitForEvent("load"), page.getByRole("button", { name: "Unhide" }).click()]);
+    const unhide = page.getByRole("button", { name: "Unhide" });
+
+    // Under the same sign-in, Unhide posts, also from content a refresh brought.
+    await page.goto("/?q=zeus");
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await Promise.all([page.waitForURL(/q=zeus/), page.waitForEvent("load"), unhide.click()]);
     expect(posted).toEqual(["POST"]);
+
+    // A second sign-in while a refresh is on its way: nothing is swapped in,
+    // and Unhide reloads instead of posting for whoever signed in.
+    gate = new Promise((resolve) => { release = resolve; });
+    await tick(page);
+    await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
+    release();
+    await expect(page.locator("[data-refresh-failed]")).toContainText("You signed in again");
+    await Promise.all([page.waitForEvent("load"), unhide.click()]);
+    expect(posted).toEqual(["POST"]);
+  });
+
+  test("a host that moves in the order keeps its focus in view", async ({ page }) => {
+    // The fetched page moves artemis to the end of its group.
+    const last = (html, pattern, start, end) => {
+      const match = html.match(pattern);
+      if (!match) return html;
+      const at = html.indexOf(match[0]);
+      const rest = html.slice(0, at) + html.slice(at + match[0].length);
+      const close = rest.indexOf(end, rest.lastIndexOf(start, at));
+      return rest.slice(0, close) + match[0] + rest.slice(close);
+    };
+    const moved = (html) => {
+      let out = last(html, /<tr[^>]*data-host="artemis [^"]*"[^>]*>[\s\S]*?<\/tr>/, "<tbody>", "</tbody>");
+      out = last(out, /<li class="hitem[^"]*" data-host="artemis [^"]*"[^>]*>[\s\S]*?<\/li>/, '<ul class="hlist">', "</ul>");
+      return REFRESHED(out);
+    };
+    await page.clock.install();
+    await refreshedFleet(page, { edit: moved });
+    await page.goto("/?arrange=name&q=e");
+    const link = hostRow(page, "artemis").locator("a").first();
+    await link.focus();
+    const before = await link.evaluate((node) => node.getBoundingClientRect().top);
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    const now = hostRow(page, "artemis").locator("a").first();
+    await expect(now).toBeFocused();
+    expect(Math.abs(await now.evaluate((node) => node.getBoundingClientRect().top) - before)).toBeLessThanOrEqual(1);
   });
 
   test("closing Hidden hosts reached by its link keeps it closed across a reload", async ({ page }) => {
