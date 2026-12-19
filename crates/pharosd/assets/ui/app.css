@@ -699,4 +699,5 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 .service-group:has(li:nth-child(13)) ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); column-gap:38px; }
 .service-group:has(li:nth-child(13)) .service-row { border:0; }
 /* A refresh that failed stays in view wherever the reader is (PHAROS-367). */
-.notice[data-refresh-failed] { position:fixed; top:12px; left:50%; z-index:30; width:max-content; max-width:min(640px, calc(100vw - 32px)); margin:0; transform:translateX(-50%); box-shadow:var(--shadow); }
+.notice[data-refresh-failed] { position:fixed; bottom:16px; left:50%; z-index:30; width:max-content; max-width:min(640px, calc(100vw - 32px)); margin:0; transform:translateX(-50%); box-shadow:var(--shadow); }
+.main-in:has(> .notice[data-refresh-failed]) { padding-bottom:96px; }

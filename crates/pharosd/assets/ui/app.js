@@ -331,17 +331,36 @@
     for (const type of ["pointerup", "pointercancel"]) {
       document.addEventListener(type, () => { pressed = false; }, true);
     }
-    // Hidden hosts follows the search until the reader opens or closes it.
-    let chosen = location.hash === "#hidden-hosts";
+    // A release can be lost when the window loses focus mid-press.
+    window.addEventListener("blur", () => { pressed = false; });
+    document.addEventListener("visibilitychange", () => { pressed = false; });
+    // Hidden hosts follows the search until the reader opens or closes it;
+    // that choice holds even while the card is gone, until the search changes.
+    let choice = location.hash === "#hidden-hosts" ? true : null;
     document.addEventListener("click", (event) => {
-      if (event.target.closest?.("#hidden-hosts > summary")) chosen = true;
+      const summary = event.target.closest?.("#hidden-hosts > summary");
+      if (summary) choice = !summary.parentElement.open;
     });
-    input.addEventListener("input", () => { chosen = false; });
+    input.addEventListener("input", () => { choice = null; });
+    // Sign-in turns the logout cookie over. Its value never leaves the page:
+    // it only tells whether this browser signed in again since the page loaded.
+    const session = () =>
+      document.cookie.split(";").map((part) => part.trim())
+        .find((part) => part.startsWith("__Host-pharos_logout_csrf=")) ?? "";
+    const loadedAs = session();
+    const signedInAgain = () => session() !== loadedAs;
+    // Preferences of whoever signed in since must not change from this page.
+    document.addEventListener("submit", (event) => {
+      if (event.target.id !== "visibility" || !signedInAgain()) return;
+      event.preventDefault();
+      window.location.reload();
+    }, true);
     let failedSince = null;
     let running = false;
     // A selection left on the page holds the swap a little, not for ever.
     let selectionHolds = 0;
     let rounds = 0;
+    let swaps = 0;
     const release = (doc) => doc.querySelector("aside.side [data-calendar-display]")?.dataset.canonical ?? "";
     const runs = release(document);
 
@@ -373,6 +392,7 @@
     // What the reader is on, found again in the new content by what it is.
     const identity = (node) => [
       node.tagName,
+      node.dataset.place ?? "",
       node.closest("[data-host]")?.dataset.host.split(" ")[0] ?? "",
       node.closest("details") ? disclosure(node.closest("details")) : "",
       node.getAttribute("class") ?? "",
@@ -389,8 +409,18 @@
         return { node, key: key + "\n" + nth };
       });
     };
-    // Places that scroll sideways: the host tables and, on a phone, the watchlist.
+    // Places that scroll sideways: the host tables and, on a phone, the
+    // watchlist. Host tables carry their site, which no refresh changes.
     const SCROLLERS = ".table-scroll, .watch-grid";
+    const scrollKeys = () => {
+      const seen = new Map();
+      return [...content.querySelectorAll(SCROLLERS)].map((node) => {
+        const base = node.dataset.place ?? node.className + "|" + (node.getAttribute("aria-label") ?? "");
+        const nth = seen.get(base) ?? 0;
+        seen.set(base, nth + 1);
+        return { node, key: base + "|" + nth };
+      });
+    };
 
     const stale = (headline, detail) => {
       failedSince ??= new Date();
@@ -412,7 +442,8 @@
         text.append(document.createElement("strong"), document.createElement("span"));
         text.lastChild.className = "nsub";
         note.append(icon, text);
-        // Fixed to the window: in view wherever the reader is, moving nothing.
+        // Fixed to the foot of the window: in view wherever the reader is,
+        // clear of the menu at the top, and moving nothing.
         content.append(note);
       }
       note.querySelector("strong").textContent = headline ?? "Couldn't refresh since " +
@@ -424,7 +455,7 @@
     const swap = (doc, next, drawnAt) => {
       const opened = new Map();
       for (const details of content.querySelectorAll("details")) opened.set(disclosure(details), details.open);
-      const scrolled = new Map(visible(SCROLLERS).map(({ node, key }) => [key, node.scrollLeft]));
+      const scrolled = new Map(scrollKeys().map(({ node, key }) => [key, node.scrollLeft]));
       const active = document.activeElement;
       const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
         ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
@@ -437,10 +468,11 @@
       for (const node of [...content.childNodes]) if (node !== controls) node.remove();
       controls.before(...nodes.slice(0, at));
       controls.after(...nodes.slice(at + 1));
-      // The content now belongs to whoever this browser is signed in as.
-      const name = document.querySelector("aside.side .side-name");
-      const signedIn = doc.querySelector("aside.side .side-name");
-      if (name && signedIn) name.textContent = signedIn.textContent;
+      // The selected CVE and other server-kept fields follow the new page;
+      // the search and arrange controls stay the reader's.
+      const kept = next.querySelector("form#hosts");
+      for (const field of controls.querySelectorAll("input[type=hidden]")) field.remove();
+      controls.prepend(...[...kept.querySelectorAll("input[type=hidden]")].map((field) => document.adoptNode(field)));
 
       // Bind the new content before anything that could stop half way.
       localTimes(content);
@@ -449,10 +481,14 @@
 
       for (const details of content.querySelectorAll("details")) {
         const key = disclosure(details);
-        if (opened.has(key) && (details.id !== "hidden-hosts" || chosen)) details.open = opened.get(key);
+        if (details.id === "hidden-hosts") {
+          if (choice !== null) details.open = choice;
+        } else if (opened.has(key)) {
+          details.open = opened.get(key);
+        }
       }
-      filterHosts(!chosen);
-      for (const { node, key } of visible(SCROLLERS)) {
+      filterHosts(choice === null);
+      for (const { node, key } of scrollKeys()) {
         const left = scrolled.get(key);
         if (left) node.scrollLeft = left;
       }
@@ -486,6 +522,11 @@
           stale();
           return;
         }
+        // Someone signed in since: this page is not theirs. Reload.
+        if (signedInAgain()) {
+          stale("You signed in again since this page loaded.", "Reload the page to go on.");
+          return;
+        }
         // A new release may draw what this script does not know.
         if (release(doc) !== runs) {
           stale("Pharos was updated since this page loaded.", "Reload the page to see the latest.");
@@ -497,6 +538,7 @@
           return;
         }
         swap(doc, next, started);
+        content.dataset.liveSwaps = String(++swaps);
         failedSince = null;
         selectionHolds = 0;
       } catch {

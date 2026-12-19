@@ -425,6 +425,10 @@ test.describe("fleet page", () => {
   test("a selection left on the list holds the refresh for two minutes, then lets it run", async ({ page }) => {
     await page.clock.install();
     await refreshedFleet(page);
+    let asked = 0;
+    page.on("request", (request) => {
+      if (request.resourceType() === "fetch") asked++;
+    });
     await page.goto("/?q=artem");
     await hostRow(page, "artemis").evaluate((row) => {
       const range = document.createRange();
@@ -434,10 +438,12 @@ test.describe("fleet page", () => {
     });
     for (let i = 0; i < 2; i++) {
       await tick(page);
+      expect(asked).toBe(0);
       await expect(page.locator(".top-sub")).toHaveText(SUB);
     }
     await tick(page);
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    expect(asked).toBe(1);
   });
 
   test("an open disclosure stays open and the page stays where it was", async ({ page }) => {
@@ -490,6 +496,13 @@ test.describe("fleet page", () => {
     await expect(note).toBeInViewport();
     await page.evaluate(() => window.scrollTo(0, 0));
     await expect(note).toBeInViewport();
+    // It leaves the menu free on a phone.
+    if (phone(page)) {
+      await page.getByRole("button", { name: "Menu" }).click();
+      await expect(page.locator(".side")).toHaveClass(/open/);
+      await page.getByRole("button", { name: "Menu" }).click();
+      await box.focus();
+    }
     await expect(page.locator(".top-sub")).toHaveText(SUB);
     await expect(box).toBeFocused();
     await expect(hostRow(page, "artemis")).toBeVisible();
@@ -529,11 +542,13 @@ test.describe("fleet page", () => {
     await expect(page.locator(".top-sub")).toHaveText(SUB);
   });
 
-  for (const [what, takeUp, check] of [
+  for (const [what, takeUp, check, letGo] of [
     ["the arrange select", (page) => page.getByLabel("Arrange by").focus(),
-      (page) => expect(page.getByLabel("Arrange by")).toBeFocused()],
+      (page) => expect(page.getByLabel("Arrange by")).toBeFocused(),
+      (page) => page.getByLabel("Search hosts").focus()],
     ["the menu", (page) => page.getByRole("button", { name: "Menu" }).click(),
-      (page) => expect(page.locator(".side")).toHaveClass(/open/)],
+      (page) => expect(page.locator(".side")).toHaveClass(/open/),
+      (page) => page.getByRole("button", { name: "Menu" }).click()],
   ]) {
     test(`${what} taken up while the page is on its way holds the swap`, async ({ page }) => {
       // The menu button shows on a phone only.
@@ -552,12 +567,36 @@ test.describe("fleet page", () => {
       await expect.poll(() => asked).toBe(1);
       await takeUp(page);
       release();
-      // The answer has been handled once the round is counted.
+      // The answer has been handled once the round is counted; it was held,
+      // not failed.
       await rounds(page, 1);
       await expect(page.locator(".top-sub")).toHaveText(SUB);
+      await expect(page.locator("[data-refresh-failed]")).toHaveCount(0);
+      await expect(page.locator(".main-in")).not.toHaveAttribute("data-live-swaps", /./);
       await check(page);
+      // Let go, and the next minute swaps.
+      await letGo(page);
+      await tick(page);
+      await expect(page.locator(".main-in")).toHaveAttribute("data-live-swaps", "1");
+      await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
     });
   }
+
+  test("signing in again elsewhere is not swapped in", async ({ page }) => {
+    // The logout cookie is __Host- and needs https, so the page reads a stand-in.
+    await page.addInitScript(() => {
+      window.__cookie = "__Host-pharos_logout_csrf=first";
+      Object.defineProperty(Document.prototype, "cookie", { get: () => window.__cookie, configurable: true });
+    });
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
+    await tick(page);
+    await expect(page.locator("[data-refresh-failed]")).toContainText("You signed in again since this page loaded.");
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+  });
 
   test("a browser that refuses storage still runs the page", async ({ page }) => {
     await page.addInitScript(() => {
