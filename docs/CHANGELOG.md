@@ -1,5 +1,9 @@
 # Pharos Changelog
 
+## 261219051601.0.0 - 2026-12-19
+
+- Fleet stays live while you search or look at Hidden hosts: the minute refresh now updates the page in place, keeping the search, its cursor, open sections, your Hidden hosts choice and the scroll. If a refresh fails, a notice says the status may be out of date until the next one succeeds; a change of sign-in or release asks for a reload instead (PHAROS-367).
+
 ## 261218163842.0.0 - 2026-12-18
 
 - Release history is back: a History control beside the version opens a dialog with the running version, build, scheme, channel and sequence, the release details download and this changelog. Clicking the version still copies it. The history had been removed by accident in 261031155226.0.0 (PHAROS-368).
