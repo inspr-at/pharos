@@ -1632,11 +1632,12 @@ fn fleet_html(
                         continue;
                     }
                     let count = hosts_count(rows.len());
+                    let key = format!("site:{}", section.id);
                     groups.push_str(&host_group(
                         base,
                         view,
                         HostGroup {
-                            key: &section.id,
+                            key: &key,
                             icon: "site",
                             title: &section.name,
                             count_label: &count,
@@ -1661,7 +1662,7 @@ fn fleet_html(
                     base,
                     view,
                     HostGroup {
-                        key: "unlisted",
+                        key: "group:unlisted",
                         icon: "unlisted",
                         title: "Unlisted",
                         count_label: &count,
@@ -1697,7 +1698,7 @@ fn fleet_html(
                     base,
                     view,
                     HostGroup {
-                        key: "all",
+                        key: "group:all",
                         icon: "server",
                         title: if visible == view.rows.len() {
                             "All hosts"

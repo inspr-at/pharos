@@ -445,7 +445,7 @@
     const view = window.visualViewport;
     // In what the reader sees (a phone keyboard shrinks it) and inside the
     // strip or table that scrolls the element, if any.
-    const inView = (node) => {
+    const inView = (node, whole = false) => {
       const box = node.getBoundingClientRect();
       let [top, right, bottom, left] = view
         ? [view.offsetTop, view.offsetLeft + view.width, view.offsetTop + view.height, view.offsetLeft]
@@ -456,6 +456,8 @@
         [top, right, bottom, left] = [Math.max(top, clip.top), Math.min(right, clip.right),
           Math.min(bottom, clip.bottom), Math.max(left, clip.left)];
       }
+      // A field is in view only with its whole height: its text and caret.
+      if (whole) return box.top >= top && box.bottom <= bottom && box.right > left && box.left < right;
       return box.bottom > top && box.right > left && box.top < bottom && box.left < right;
     };
     const lift = () => {
@@ -497,15 +499,6 @@
         failedSince.toLocaleTimeString([], { hour12: false }) + ". The status shown may be out of date.";
       note.querySelector(".nsub").textContent = detail ??
         "Pharos tries again every minute. Reload the page to see the latest.";
-      // The note must not cover what the reader is on, say the search field.
-      const on = document.activeElement;
-      if (on && on !== document.body && content.contains(on) && !note.contains(on) && inView(on)) {
-        const a = on.getBoundingClientRect();
-        const b = note.getBoundingClientRect();
-        if (a.bottom > b.top && a.top < b.bottom && a.right > b.left && a.left < b.right) {
-          window.scrollBy(0, a.bottom - b.top + 8);
-        }
-      }
     };
 
     const swap = (doc, next, drawnAt) => {
@@ -517,7 +510,7 @@
         ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
       const focusShown = focus ? inView(active) : false;
       // The kept search field can move too, when what is above it grows.
-      const typing = controls.contains(active) && inView(active) ? active : null;
+      const typing = controls.contains(active) && inView(active, true) ? active : null;
       const y = window.scrollY;
       sectionTip?.close();
 
@@ -552,7 +545,7 @@
         if (left) node.scrollLeft = left;
       }
       window.scrollTo(window.scrollX, y);
-      if (typing && !inView(typing)) typing.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (typing && !inView(typing, true)) typing.scrollIntoView({ block: "nearest", inline: "nearest" });
       if (focus) {
         for (const { node, key } of visible(focus.split("\n")[0])) {
           if (key !== focus) continue;
