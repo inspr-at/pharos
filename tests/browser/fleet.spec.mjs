@@ -314,15 +314,24 @@ test.describe("fleet page", () => {
   // searches or has a disclosure open. The background fetch is rewritten so
   // a change is visible; the page itself stays as the server drew it.
   const SUB = "All hosts at a glance";
-  async function refreshedFleet(page, edit = (html) => html.replace(SUB, "Refreshed in place")) {
+  const REFRESHED = (html) => html.replace(SUB, "Refreshed in place");
+  /** Serve "/" as drawn, but pass each background fetch through `edit`. A
+   *  `gate` promise holds the fetched answer until the test lets it go. */
+  async function refreshedFleet(page, { edit = REFRESHED, drawn = (html) => html, gate } = {}) {
     await page.route((url) => url.pathname === "/", async (route) => {
       const response = await route.fetch();
       const fetched = route.request().resourceType() === "fetch";
       const body = await response.text();
-      await route.fulfill({ response, body: fetched ? edit(body) : body });
+      if (fetched && gate) await gate;
+      await route.fulfill({ response, body: fetched ? edit(drawn(body)) : drawn(body) });
     });
   }
   const tick = (page) => page.clock.runFor(61_000);
+  // Hiding needs a signed-in operator, so a Hidden hosts card is drawn in.
+  const withHidden = (status) => (html) => html.replace(
+    '<details class="card handled"',
+    `<details class="card hidden-hosts" data-host-group id="hidden-hosts"><summary><strong>Hidden hosts (1)</strong></summary><ul><li data-host="zeus server"><div>zeus</div><span class="zeus-status">${status}</span></li></ul></details><details class="card handled"`,
+  );
 
   test("a search keeps its query, focus and caret while the status refreshes", async ({ page }) => {
     await page.clock.install();
@@ -345,6 +354,54 @@ test.describe("fleet page", () => {
     await expect(page).toHaveURL(/q=arxtem/);
   });
 
+  test("a search that opens Hidden hosts keeps its host's status current", async ({ page }) => {
+    let round = 0;
+    await page.clock.install();
+    await refreshedFleet(page, { edit: (html) => REFRESHED(withHidden(`status ${++round}`)(html)) });
+    await page.route((url) => url.pathname === "/", async (route) => {
+      if (route.request().resourceType() === "fetch") return route.fallback();
+      const response = await route.fetch();
+      await route.fulfill({ response, body: withHidden("status 0")(await response.text()) });
+    });
+    await page.goto("/");
+    const hidden = page.locator("#hidden-hosts");
+    await expect(hidden).not.toHaveAttribute("open", "");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("zeus");
+    await expect(hidden).toHaveAttribute("open", "");
+    await box.evaluate((input) => input.setSelectionRange(1, 3));
+    for (const expected of ["status 1", "status 2"]) {
+      await tick(page);
+      await expect(page.locator(".zeus-status")).toHaveText(expected);
+      await expect(hidden).toHaveAttribute("open", "");
+      await expect(box).toBeFocused();
+      expect(await box.evaluate((input) => [input.selectionStart, input.selectionEnd])).toEqual([1, 3]);
+    }
+  });
+
+  test("Hidden hosts keeps the reader's choice across a refresh", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: withHidden("ok") });
+    await page.goto("/");
+    const hidden = page.locator("#hidden-hosts");
+    await hidden.locator("summary").click();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hidden).toHaveAttribute("open", "");
+    await expect(hidden.locator("summary")).toBeFocused();
+
+    // A search opens it; closing it by hand while the search stands is kept.
+    await page.getByLabel("Search hosts").fill("zeus");
+    await expect(hidden).toHaveAttribute("open", "");
+    await hidden.locator("summary").click();
+    await expect(hidden).not.toHaveAttribute("open", "");
+    await page.evaluate(() => { document.querySelector(".top-sub").textContent = "Before"; });
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hidden).not.toHaveAttribute("open", "");
+    await expect(page.getByLabel("Search hosts")).toHaveValue("zeus");
+  });
+
   test("an open disclosure stays open and the page stays where it was", async ({ page }) => {
     await page.clock.install();
     await refreshedFleet(page);
@@ -361,49 +418,37 @@ test.describe("fleet page", () => {
     expect(await page.evaluate(() => window.scrollY)).toBe(y);
   });
 
-  test("Hidden hosts keeps the reader's choice across a refresh", async ({ page }) => {
-    // Hiding needs a signed-in operator, so the card is drawn into both pages.
-    const card = (label) =>
-      `<details class="card hidden-hosts" data-host-group id="hidden-hosts"><summary><strong>Hidden hosts (1)</strong></summary><ul><li data-host="zeus server">${label}</li></ul></details>`;
-    const withCard = (label) => (html) => html.replace('<details class="card handled"', card(label) + '<details class="card handled"');
+  test("a host link in focus and a scrolled watchlist stay put, on a desktop and a phone", async ({ page }) => {
     await page.clock.install();
-    await page.route((url) => url.pathname === "/", async (route) => {
-      const response = await route.fetch();
-      const fetched = route.request().resourceType() === "fetch";
-      const body = withCard(fetched ? "zeus refreshed" : "zeus")(await response.text());
-      await route.fulfill({ response, body: fetched ? body.replace(SUB, "Refreshed in place") : body });
+    await refreshedFleet(page);
+    await page.goto("/?q=artem");
+    const link = hostRow(page, "artemis").locator("a").first();
+    const grid = page.locator(".watch-grid");
+    const left = await grid.evaluate((node) => {
+      node.scrollLeft = 200;
+      return node.scrollLeft;
     });
-    await page.goto("/");
-    const hidden = page.locator("#hidden-hosts");
-    await hidden.locator("summary").click();
+    await link.focus();
     await tick(page);
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
-    await expect(hidden).toHaveAttribute("open", "");
-    await expect(hidden).toContainText("zeus refreshed");
-
-    // A search opens it; closing it by hand while the search stands is kept.
-    await page.getByLabel("Search hosts").fill("zeus");
-    await expect(hidden).toHaveAttribute("open", "");
-    await hidden.locator("summary").click();
-    await expect(hidden).not.toHaveAttribute("open", "");
-    await page.evaluate(() => { document.querySelector(".top-sub").textContent = "Before"; });
-    await tick(page);
-    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
-    await expect(hidden).not.toHaveAttribute("open", "");
-    await expect(page.getByLabel("Search hosts")).toHaveValue("zeus");
+    await expect(hostRow(page, "artemis").locator("a").first()).toBeFocused();
+    expect(await page.locator(".watch-grid").evaluate((node) => node.scrollLeft)).toBe(left);
   });
 
-  test("a refresh that fails says so and keeps the page; the next one clears it", async ({ page }) => {
+  test("a refresh that fails says so in view and keeps the page; the next one clears it", async ({ page }) => {
     await page.clock.install();
     await page.route((url) => url.pathname === "/", (route) =>
       route.request().resourceType() === "fetch" ? route.abort() : route.continue());
     await page.goto("/");
     const box = page.getByLabel("Search hosts");
     await box.fill("artem");
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await tick(page);
     const note = page.locator("[data-refresh-failed]");
     await expect(note).toContainText("Couldn't refresh since");
     await expect(note).toContainText("may be out of date");
+    // Read at the foot of the page, the warning is still in view.
+    await expect(note).toBeInViewport();
     await expect(page.locator(".top-sub")).toHaveText(SUB);
     await expect(box).toBeFocused();
     await expect(hostRow(page, "artemis")).toBeVisible();
@@ -416,6 +461,16 @@ test.describe("fleet page", () => {
     await expect(box).toHaveValue("artem");
   });
 
+  test("a different sign-in or release is not swapped in", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { edit: (html) => REFRESHED(html).replace(/data-canonical="[^"]*"/, 'data-canonical="000000000000.0.0"') });
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    await tick(page);
+    await expect(page.locator("[data-refresh-failed]")).toContainText("Pharos has changed since this page loaded.");
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+  });
+
   test("an open dialog holds the refresh", async ({ page }) => {
     await page.clock.install();
     await refreshedFleet(page);
@@ -425,12 +480,32 @@ test.describe("fleet page", () => {
     });
     await page.goto("/");
     await page.getByLabel("Search hosts").fill("artem");
-    await page.locator('[aria-controls="release-history"]').click();
-    await expect(page.locator("#release-history")).toHaveAttribute("open", "");
+    // On a phone History sits in the closed menu, which holds on its own.
+    await page.locator("#release-history").evaluate((dialog) => dialog.showModal());
     await tick(page);
     await page.waitForTimeout(500);
     expect(fetched).toEqual([]);
     await expect(page.locator(".top-sub")).toHaveText(SUB);
+  });
+
+  test("the arrange menu taken up while the page is on its way holds the swap", async ({ page }) => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let asked = 0;
+    page.on("request", (request) => {
+      if (request.resourceType() === "fetch") asked++;
+    });
+    await page.clock.install();
+    await refreshedFleet(page, { gate });
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    await tick(page);
+    await expect.poll(() => asked).toBe(1);
+    await page.getByLabel("Arrange by").focus();
+    release();
+    await page.waitForTimeout(500);
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+    await expect(page.getByLabel("Arrange by")).toBeFocused();
   });
 
   test("a browser that refuses storage still runs the page", async ({ page }) => {

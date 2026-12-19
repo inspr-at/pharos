@@ -321,7 +321,7 @@
   // (PHAROS-367). The page is fetched in the background and its content is
   // swapped around the host controls, which are never replaced: the query,
   // focus and caret stay. Open disclosures and scroll places carry over.
-  function liveFleet(track) {
+  function liveFleet(track, holds) {
     const content = document.querySelector(".main-in");
     const controls = content?.querySelector("form#hosts");
     const input = controls?.querySelector("[data-host-search]");
@@ -333,30 +333,43 @@
     }
     let failedSince = null;
     let running = false;
+    // Who is signed in and which release runs. When either changes, this
+    // page's account, menu and preferences no longer match: reload instead.
+    const sideOf = (doc) => [
+      doc.querySelector("aside.side .side-name")?.textContent ?? "",
+      doc.querySelector("aside.side [data-calendar-display]")?.dataset.canonical ?? "",
+    ].join("\n");
+    const side = sideOf(document);
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
       document.activeElement === input || input.value.trim() !== "" ||
       Boolean(content.querySelector("details[open]"));
-    // A press, a text selection or a dialog: try again next minute.
-    const interrupted = () => {
-      if (pressed || document.querySelector("dialog[open]")) return true;
+    // A press, a text selection, a dialog or anything the caller holds for:
+    // try again next minute. Checked again when the page arrives.
+    const held = () => {
+      if (pressed || document.querySelector("dialog[open]") || holds()) return true;
       const selection = document.getSelection();
-      return Boolean(selection && !selection.isCollapsed && selection.rangeCount &&
-        content.contains(selection.getRangeAt(0).commonAncestorContainer) &&
-        !controls.contains(selection.getRangeAt(0).commonAncestorContainer));
+      if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+      const within = selection.getRangeAt(0).commonAncestorContainer;
+      return content.contains(within) && !controls.contains(within);
     };
 
     const disclosure = (details) => details.id || details.className;
     // What the reader is on, found again in the new content by what it is.
-    const describe = (node) => [
-      node.closest("[data-host]")?.dataset.host ?? "",
-      node.closest("details") ? disclosure(node.closest("details")) : "",
-      node.tagName,
-      node.getAttribute("href") ?? node.getAttribute("value") ?? node.getAttribute("aria-label") ?? "",
-    ].join("|");
+    const identity = (node) => ({
+      tag: node.tagName,
+      host: node.closest("[data-host]")?.dataset.host.split(" ")[0] ?? "",
+      details: node.closest("details") ? disclosure(node.closest("details")) : "",
+      kind: node.getAttribute("class") ?? "",
+      target: node.href ?? node.getAttribute("value") ?? node.getAttribute("aria-label") ?? "",
+    });
+    const same = (a, b) => Object.keys(a).every((key) => a[key] === b[key]);
+    // Places that scroll sideways: the host tables and, on a phone, the watchlist.
+    const scrollers = () => content.querySelectorAll(".table-scroll, .watch-grid");
+    const place = (node, index) => node.className + "|" + (node.getAttribute("aria-label") ?? index);
 
-    const stale = () => {
+    const stale = (headline, detail) => {
       failedSince ??= new Date();
       let note = content.querySelector("[data-refresh-failed]");
       if (!note) {
@@ -375,26 +388,24 @@
         const text = document.createElement("div");
         text.append(document.createElement("strong"), document.createElement("span"));
         text.lastChild.className = "nsub";
-        text.lastChild.textContent = "Pharos tries again every minute. Reload the page to see the latest.";
         note.append(icon, text);
-        const head = content.querySelector("header.top");
-        if (head) head.after(note);
-        else content.prepend(note);
+        // Above the host controls and sticky, so it shows wherever the reader is.
+        controls.before(note);
       }
-      note.querySelector("strong").textContent = "Couldn't refresh since " +
+      note.querySelector("strong").textContent = headline ?? "Couldn't refresh since " +
         failedSince.toLocaleTimeString([], { hour12: false }) + ". The status shown may be out of date.";
+      note.querySelector(".nsub").textContent = detail ??
+        "Pharos tries again every minute. Reload the page to see the latest.";
     };
 
-    const swap = (next) => {
+    const swap = (next, drawnAt) => {
       const opened = new Map();
       for (const details of content.querySelectorAll("details")) opened.set(disclosure(details), details.open);
       const scrolled = new Map();
-      for (const region of content.querySelectorAll(".table-scroll")) {
-        scrolled.set(region.getAttribute("aria-label"), region.scrollLeft);
-      }
+      [...scrollers()].forEach((node, i) => scrolled.set(place(node, i), node.scrollLeft));
       const active = document.activeElement;
       const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
-        ? describe(active) : null;
+        ? identity(active) : null;
       const y = window.scrollY;
       sectionTip?.close();
 
@@ -405,6 +416,11 @@
       controls.before(...nodes.slice(0, at));
       controls.after(...nodes.slice(at + 1));
 
+      // Bind the new content before anything that could stop half way.
+      localTimes(content);
+      initSectionTips();
+      track(drawnAt);
+
       let carried = true;
       for (const details of content.querySelectorAll("details")) {
         const key = disclosure(details);
@@ -412,28 +428,26 @@
         else if (details.id === "hidden-hosts") carried = false;
       }
       filterHosts(!carried);
-      for (const region of content.querySelectorAll(".table-scroll")) {
-        const left = scrolled.get(region.getAttribute("aria-label"));
-        if (left) region.scrollLeft = left;
-      }
+      [...scrollers()].forEach((node, i) => {
+        const left = scrolled.get(place(node, i));
+        if (left) node.scrollLeft = left;
+      });
       if (focus) {
-        const tag = focus.split("|")[2];
-        for (const node of content.querySelectorAll(tag)) {
-          if (describe(node) === focus) {
-            node.focus({ preventScroll: true });
-            break;
-          }
+        // A host has a table row and a phone item: take the one that shows.
+        for (const node of content.querySelectorAll(focus.tag)) {
+          if (!node.getClientRects().length || !same(identity(node), focus)) continue;
+          node.focus({ preventScroll: true });
+          if (document.activeElement === node) break;
         }
       }
-      localTimes(content);
-      initSectionTips();
-      track(Date.now());
       window.scrollTo(window.scrollX, y);
     };
 
     const refresh = async () => {
       if (running) return;
       running = true;
+      // Lifetimes count from the request: the page was drawn after it left.
+      const started = Date.now();
       try {
         // A request that hangs would hold every later refresh, so it ends.
         const response = await fetch(window.location.href, {
@@ -441,16 +455,22 @@
           signal: AbortSignal.timeout?.(20_000),
         });
         // A sign-in page or an error is not the Fleet.
-        const next = response.ok && !response.redirected
-          ? new DOMParser().parseFromString(await response.text(), "text/html").querySelector(".main-in")
+        const doc = response.ok && !response.redirected
+          ? new DOMParser().parseFromString(await response.text(), "text/html")
           : null;
+        const next = doc?.querySelector(".main-in");
         if (!next?.querySelector(":scope > form#hosts [data-host-search]")) {
           stale();
           return;
         }
+        if (sideOf(doc) !== side) {
+          stale("Pharos has changed since this page loaded.",
+            "The sign-in or the release is different. Reload the page to go on.");
+          return;
+        }
         // The reader may have started something while the page was on its way.
-        if (document.visibilityState !== "visible" || interrupted()) return;
-        swap(next);
+        if (document.visibilityState !== "visible" || held()) return;
+        swap(next, started);
         failedSince = null;
       } catch {
         stale();
@@ -459,7 +479,7 @@
       }
     };
 
-    return { wanted, interrupted, refresh };
+    return { wanted, held, refresh };
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -514,21 +534,20 @@
       window.scrollTo(0, Number(scroll));
     }
 
-    const live = liveFleet(track);
     const busy = () =>
       document.activeElement?.matches("input, select") ||
       document.querySelector("[data-service-search]")?.value ||
       document.querySelector("details[open], dialog[open]") ||
       side?.classList.contains("open");
     // Anything else that holds a full reload holds this refresh too.
-    const holdsLive = () =>
+    const live = liveFleet(track, () =>
       (document.activeElement?.matches("input, select") &&
         !document.activeElement.matches("[data-host-search]")) ||
-      side?.classList.contains("open") || live.interrupted();
+      side?.classList.contains("open"));
     setInterval(() => {
       if (document.visibilityState !== "visible") return;
       if (live?.wanted()) {
-        if (!holdsLive()) live.refresh();
+        if (!live.held()) live.refresh();
       } else if (!busy()) {
         window.location.reload();
       }
