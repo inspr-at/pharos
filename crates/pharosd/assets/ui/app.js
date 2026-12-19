@@ -351,8 +351,9 @@
     // it only tells whether this browser signed in again since the page loaded.
     const session = () => {
       try {
-        return document.cookie.split(";").map((part) => part.trim())
-          .find((part) => part.startsWith("__Host-pharos_logout_csrf=")) ?? "";
+        const prefix = "__Host-pharos_logout_csrf=";
+        const pair = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith(prefix));
+        return pair ? pair.slice(prefix.length) : "";
       } catch {
         return null;
       }
@@ -488,11 +489,21 @@
       const active = document.activeElement;
       const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
         ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
+      // In the window and inside the strip or table that scrolls it, if any.
       const inView = (node) => {
         const box = node.getBoundingClientRect();
-        return box.bottom > 0 && box.right > 0 && box.top < window.innerHeight && box.left < window.innerWidth;
+        let [top, right, bottom, left] = [0, window.innerWidth, window.innerHeight, 0];
+        const strip = node.parentElement?.closest(SCROLLERS);
+        if (strip) {
+          const clip = strip.getBoundingClientRect();
+          [top, right, bottom, left] = [Math.max(top, clip.top), Math.min(right, clip.right),
+            Math.min(bottom, clip.bottom), Math.max(left, clip.left)];
+        }
+        return box.bottom > top && box.right > left && box.top < bottom && box.left < right;
       };
       const focusShown = focus ? inView(active) : false;
+      // The kept search field can move too, when what is above it grows.
+      const typing = controls.contains(active) && inView(active) ? active : null;
       const y = window.scrollY;
       sectionTip?.close();
 
@@ -527,6 +538,7 @@
         if (left) node.scrollLeft = left;
       }
       window.scrollTo(window.scrollX, y);
+      if (typing && !inView(typing)) typing.scrollIntoView({ block: "nearest", inline: "nearest" });
       if (focus) {
         for (const { node, key } of visible(focus.split("\n")[0])) {
           if (key !== focus) continue;

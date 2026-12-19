@@ -643,21 +643,23 @@ test.describe("fleet page", () => {
     expect(posted).toEqual(["POST"]);
   });
 
+  // The fetched page moves artemis to the end of its group.
+  const last = (html, pattern, start, end) => {
+    const match = html.match(pattern);
+    if (!match) return html;
+    const at = html.indexOf(match[0]);
+    const rest = html.slice(0, at) + html.slice(at + match[0].length);
+    const close = rest.indexOf(end, rest.lastIndexOf(start, at));
+    return rest.slice(0, close) + match[0] + rest.slice(close);
+  };
+  const moved = (html) => {
+    let out = last(html, /<tr[^>]*data-host="artemis [^"]*"[^>]*>[\s\S]*?<\/tr>/, "<tbody>", "</tbody>");
+    out = last(out, /<li class="hitem[^"]*" data-host="artemis [^"]*"[^>]*>[\s\S]*?<\/li>/, '<ul class="hlist">', "</ul>");
+    return REFRESHED(out);
+  };
+  const top = (locator) => locator.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+
   test("a host that moves in the order keeps its focus in view", async ({ page }) => {
-    // The fetched page moves artemis to the end of its group.
-    const last = (html, pattern, start, end) => {
-      const match = html.match(pattern);
-      if (!match) return html;
-      const at = html.indexOf(match[0]);
-      const rest = html.slice(0, at) + html.slice(at + match[0].length);
-      const close = rest.indexOf(end, rest.lastIndexOf(start, at));
-      return rest.slice(0, close) + match[0] + rest.slice(close);
-    };
-    const moved = (html) => {
-      let out = last(html, /<tr[^>]*data-host="artemis [^"]*"[^>]*>[\s\S]*?<\/tr>/, "<tbody>", "</tbody>");
-      out = last(out, /<li class="hitem[^"]*" data-host="artemis [^"]*"[^>]*>[\s\S]*?<\/li>/, '<ul class="hlist">', "</ul>");
-      return REFRESHED(out);
-    };
     await page.clock.install();
     await refreshedFleet(page, { edit: moved });
     await page.goto("/?arrange=name&q=e");
@@ -674,16 +676,53 @@ test.describe("fleet page", () => {
 
   test("a focused host out of view does not pull the page when it moves", async ({ page }) => {
     await page.clock.install();
-    await refreshedFleet(page);
+    await refreshedFleet(page, { edit: moved });
     await page.goto("/?arrange=name&q=e");
-    await hostRow(page, "artemis").locator("a").first().focus();
+    const link = () => hostRow(page, "artemis").locator("a").first();
+    await link().focus();
+    const was = await top(link());
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(link()).not.toBeInViewport();
     const y = await page.evaluate(() => window.scrollY);
     await tick(page);
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
-    await expect(hostRow(page, "artemis").locator("a").first()).toBeFocused();
+    await expect(link()).toBeFocused();
+    expect(await top(link())).not.toBe(was);
     expect(await page.evaluate(() => window.scrollY)).toBe(y);
   });
+
+  test("the search field stays in view when what is above it grows", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, {
+      edit: (html) => REFRESHED(html).replace('<form class="ptool" id="hosts"', '<div class="grown" style="height:400px"></div><form class="ptool" id="hosts"'),
+    });
+    await page.goto("/");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("artem");
+    await box.evaluate((input) => input.scrollIntoView({ block: "end" }));
+    await tick(page);
+    await expect(page.locator(".grown")).toHaveCount(1);
+    await expect(box).toBeFocused();
+    await expect(box).toBeInViewport();
+  });
+
+  for (const [what, cookie] of [
+    ["is missing", () => ""],
+    ["is empty", () => "__Host-pharos_logout_csrf="],
+    ["cannot be read", () => { throw new DOMException("refused", "SecurityError"); }],
+  ]) {
+    test(`signed in, a logout cookie that ${what} holds the swap`, async ({ page }) => {
+      await page.addInitScript(`Object.defineProperty(Document.prototype, "cookie", { get: ${cookie.toString()}, configurable: true });`);
+      await page.clock.install();
+      // A signed-in sidebar, as the server draws it, with its logout form.
+      await refreshedFleet(page, { drawn: (html) => html.replace("</aside>", '<form data-logout-form hidden></form></aside>') });
+      await page.goto("/");
+      await page.getByLabel("Search hosts").fill("artem");
+      await tick(page);
+      await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed");
+      await expect(page.locator(".top-sub")).toHaveText(SUB);
+    });
+  }
 
   test("closing Hidden hosts reached by its link keeps it closed across a reload", async ({ page }) => {
     await page.clock.install();
