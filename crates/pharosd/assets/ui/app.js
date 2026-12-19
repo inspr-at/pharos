@@ -33,7 +33,9 @@
     }
   };
 
-  const search = () => {
+  // Apply the search to the hosts on the page. `openHidden` says whether
+  // Hidden hosts follows the search; a live refresh keeps the reader's choice.
+  const filterHosts = (openHidden) => {
     const input = document.querySelector("[data-host-search]");
     if (!input) return;
     const query = input.value.trim().toLowerCase();
@@ -44,7 +46,7 @@
       group.hidden = !group.querySelector("[data-host]:not([hidden])");
     }
     const hiddenHosts = document.querySelector("#hidden-hosts");
-    if (hiddenHosts) hiddenHosts.open = Boolean(query && !hiddenHosts.hidden);
+    if (hiddenHosts && openHidden) hiddenHosts.open = Boolean(query && !hiddenHosts.hidden);
     const empty = document.querySelector("[data-host-empty]");
     if (empty) empty.hidden = Boolean(document.querySelector("[data-host-group]:not([hidden])"));
     const keep = (url) => {
@@ -58,12 +60,30 @@
       link.href = keep(new URL(link.href));
     }
   };
+  const search = () => filterHosts(true);
+
+  const localTimes = (scope) => {
+    for (const time of scope.querySelectorAll("time[data-local-time]")) {
+      const when = new Date(time.dateTime);
+      if (!Number.isNaN(when.getTime())) {
+        time.textContent = when.toLocaleTimeString([], { hour12: false });
+      }
+    }
+  };
 
   // One overlay outside the scrolling table. The whole strip remains a single
   // link in the tab order. Left and right explore its visible sections.
+  // A live refresh brings new strips, so the overlay and its page-wide
+  // listeners are made once and each strip is bound once.
+  let sectionTip;
   function initSectionTips() {
-    const strips = document.querySelectorAll("[data-service-strip]");
+    const strips = document.querySelectorAll("[data-service-strip]:not([data-tips])");
     if (!strips.length) return;
+    sectionTip ??= makeSectionTip();
+    for (const strip of strips) sectionTip.bind(strip);
+  }
+
+  function makeSectionTip() {
     const tip = document.createElement("div");
     tip.className = "section-tip";
     tip.id = "section-tip";
@@ -108,13 +128,14 @@
     };
     tip.addEventListener("pointerenter", () => clearTimeout(timer));
     tip.addEventListener("pointerleave", leave);
-    for (const strip of strips) {
+    function bind(strip) {
+      strip.dataset.tips = "";
       // Each section name travels once, even in a long group.
       for (const light of strip.querySelectorAll("[data-group] [data-service-light][title]")) {
         light.title = light.parentElement.dataset.group + " · " + light.title;
       }
       const marks = [...strip.querySelectorAll(".group-mark")];
-      if (marks.length < 2) continue;
+      if (marks.length < 2) return;
       for (const mark of marks) {
         mark.addEventListener("pointerenter", (event) => {
           if (event.pointerType === "mouse") show(mark);
@@ -156,6 +177,7 @@
     });
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
+    return { bind, close };
   }
 
   function initReleaseHistory() {
@@ -242,11 +264,22 @@
 
     // Derive the remaining lifetime from server time. Do not rely on the
     // normal page refresh: it pauses while typing or when the tab is hidden.
+    // A live refresh brings new blocks: their lifetime counts from the fetch.
     const expiry = new Map();
-    for (const block of document.querySelectorAll("[data-service-ttl]")) {
-      const remaining = Number(block.dataset.serviceTtl);
-      if (remaining > 0) expiry.set(block, performance.timeOrigin + remaining * 1000);
-    }
+    let timer;
+    const track = (drawnAt) => {
+      for (const block of expiry.keys()) if (!block.isConnected) expiry.delete(block);
+      for (const block of document.querySelectorAll("[data-service-ttl]")) {
+        const remaining = Number(block.dataset.serviceTtl);
+        if (remaining > 0 && !expiry.has(block)) expiry.set(block, drawnAt + remaining * 1000);
+      }
+      if (!expiry.size) return;
+      expire();
+      timer ??= setInterval(() => {
+        expire();
+        if (!expiry.size) timer = clearInterval(timer);
+      }, 1000);
+    };
     const expire = () => {
       let changed = false;
       for (const [block, deadline] of expiry) {
@@ -278,21 +311,161 @@
       // again without touching the field, its focus or its place.
       if (changed && input) filter();
     };
-    if (expiry.size) {
-      expire();
-      const timer = setInterval(() => {
-        expire();
-        if (!expiry.size) clearInterval(timer);
-      }, 1000);
-      window.addEventListener("pageshow", expire);
-      document.addEventListener("visibilitychange", expire);
+    track(performance.timeOrigin);
+    window.addEventListener("pageshow", expire);
+    document.addEventListener("visibilitychange", expire);
+    return track;
+  }
+
+  // Fleet stays live while the reader searches or has a disclosure open
+  // (PHAROS-367). The page is fetched in the background and its content is
+  // swapped around the host controls, which are never replaced: the query,
+  // focus and caret stay. Open disclosures and scroll places carry over.
+  function liveFleet(track) {
+    const content = document.querySelector(".main-in");
+    const controls = content?.querySelector("form#hosts");
+    const input = controls?.querySelector("[data-host-search]");
+    if (!input) return null;
+    let pressed = false;
+    document.addEventListener("pointerdown", () => { pressed = true; }, true);
+    for (const type of ["pointerup", "pointercancel"]) {
+      document.addEventListener(type, () => { pressed = false; }, true);
     }
+    let failedSince = null;
+    let running = false;
+
+    // The reasons a full reload would wait that this refresh can keep.
+    const wanted = () =>
+      document.activeElement === input || input.value.trim() !== "" ||
+      Boolean(content.querySelector("details[open]"));
+    // A press, a text selection or a dialog: try again next minute.
+    const interrupted = () => {
+      if (pressed || document.querySelector("dialog[open]")) return true;
+      const selection = document.getSelection();
+      return Boolean(selection && !selection.isCollapsed && selection.rangeCount &&
+        content.contains(selection.getRangeAt(0).commonAncestorContainer) &&
+        !controls.contains(selection.getRangeAt(0).commonAncestorContainer));
+    };
+
+    const disclosure = (details) => details.id || details.className;
+    // What the reader is on, found again in the new content by what it is.
+    const describe = (node) => [
+      node.closest("[data-host]")?.dataset.host ?? "",
+      node.closest("details") ? disclosure(node.closest("details")) : "",
+      node.tagName,
+      node.getAttribute("href") ?? node.getAttribute("value") ?? node.getAttribute("aria-label") ?? "",
+    ].join("|");
+
+    const stale = () => {
+      failedSince ??= new Date();
+      let note = content.querySelector("[data-refresh-failed]");
+      if (!note) {
+        note = document.createElement("div");
+        note.className = "notice";
+        note.setAttribute("role", "status");
+        note.dataset.refreshFailed = "";
+        const svg = "http://www.w3.org/2000/svg";
+        const icon = document.createElementNS(svg, "svg");
+        for (const [name, value] of Object.entries({
+          class: "icon", fill: "none", stroke: "currentColor", "stroke-width": "2",
+          "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
+        })) icon.setAttribute(name, value);
+        icon.append(document.createElementNS(svg, "use"));
+        icon.firstChild.setAttribute("href", "#i-stale");
+        const text = document.createElement("div");
+        text.append(document.createElement("strong"), document.createElement("span"));
+        text.lastChild.className = "nsub";
+        text.lastChild.textContent = "Pharos tries again every minute. Reload the page to see the latest.";
+        note.append(icon, text);
+        const head = content.querySelector("header.top");
+        if (head) head.after(note);
+        else content.prepend(note);
+      }
+      note.querySelector("strong").textContent = "Couldn't refresh since " +
+        failedSince.toLocaleTimeString([], { hour12: false }) + ". The status shown may be out of date.";
+    };
+
+    const swap = (next) => {
+      const opened = new Map();
+      for (const details of content.querySelectorAll("details")) opened.set(disclosure(details), details.open);
+      const scrolled = new Map();
+      for (const region of content.querySelectorAll(".table-scroll")) {
+        scrolled.set(region.getAttribute("aria-label"), region.scrollLeft);
+      }
+      const active = document.activeElement;
+      const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
+        ? describe(active) : null;
+      const y = window.scrollY;
+      sectionTip?.close();
+
+      const nodes = [...next.childNodes].map((node) =>
+        node.nodeType === Node.ELEMENT_NODE && node.matches("form#hosts") ? controls : document.adoptNode(node));
+      const at = nodes.indexOf(controls);
+      for (const node of [...content.childNodes]) if (node !== controls) node.remove();
+      controls.before(...nodes.slice(0, at));
+      controls.after(...nodes.slice(at + 1));
+
+      let carried = true;
+      for (const details of content.querySelectorAll("details")) {
+        const key = disclosure(details);
+        if (opened.has(key)) details.open = opened.get(key);
+        else if (details.id === "hidden-hosts") carried = false;
+      }
+      filterHosts(!carried);
+      for (const region of content.querySelectorAll(".table-scroll")) {
+        const left = scrolled.get(region.getAttribute("aria-label"));
+        if (left) region.scrollLeft = left;
+      }
+      if (focus) {
+        const tag = focus.split("|")[2];
+        for (const node of content.querySelectorAll(tag)) {
+          if (describe(node) === focus) {
+            node.focus({ preventScroll: true });
+            break;
+          }
+        }
+      }
+      localTimes(content);
+      initSectionTips();
+      track(Date.now());
+      window.scrollTo(window.scrollX, y);
+    };
+
+    const refresh = async () => {
+      if (running) return;
+      running = true;
+      try {
+        // A request that hangs would hold every later refresh, so it ends.
+        const response = await fetch(window.location.href, {
+          credentials: "same-origin", cache: "no-store", headers: { Accept: "text/html" },
+          signal: AbortSignal.timeout?.(20_000),
+        });
+        // A sign-in page or an error is not the Fleet.
+        const next = response.ok && !response.redirected
+          ? new DOMParser().parseFromString(await response.text(), "text/html").querySelector(".main-in")
+          : null;
+        if (!next?.querySelector(":scope > form#hosts [data-host-search]")) {
+          stale();
+          return;
+        }
+        // The reader may have started something while the page was on its way.
+        if (document.visibilityState !== "visible" || interrupted()) return;
+        swap(next);
+        failedSince = null;
+      } catch {
+        stale();
+      } finally {
+        running = false;
+      }
+    };
+
+    return { wanted, interrupted, refresh };
   }
 
   document.addEventListener("DOMContentLoaded", () => {
     showTheme();
     initReleaseHistory();
-    initHostDash();
+    const track = initHostDash();
     for (const button of document.querySelectorAll("[data-set-theme]")) {
       button.addEventListener("click", () => {
         root.dataset.theme = button.dataset.setTheme;
@@ -308,17 +481,14 @@
       menu.setAttribute("aria-expanded", String(open));
     });
 
-    for (const time of document.querySelectorAll("time[data-local-time]")) {
-      const when = new Date(time.dateTime);
-      if (!Number.isNaN(when.getTime())) {
-        time.textContent = when.toLocaleTimeString([], { hour12: false });
-      }
-    }
+    localTimes(document);
 
     document.querySelector("[data-host-search]")?.addEventListener("input", search);
     const hiddenHosts = document.querySelector("#hidden-hosts");
     if (hiddenHosts && location.hash === "#hidden-hosts") hiddenHosts.open = true;
-    document.querySelector("#visibility")?.addEventListener("submit", (event) => {
+    // Delegated: a live refresh replaces the preferences form.
+    document.addEventListener("submit", (event) => {
+      if (event.target.id !== "visibility") return;
       event.target.elements.q.value = document.querySelector("[data-host-search]").value.trim();
     });
 
@@ -329,9 +499,11 @@
     });
 
     // Selecting a card loads the same page, so keep the reader where they were.
-    for (const link of document.querySelectorAll("[data-keep-scroll]")) {
-      link.addEventListener("click", () => store("sessionStorage", SCROLL_KEY, String(window.scrollY)));
-    }
+    document.addEventListener("click", (event) => {
+      if (event.target.closest?.("[data-keep-scroll]")) {
+        store("sessionStorage", SCROLL_KEY, String(window.scrollY));
+      }
+    });
     const scroll = stored("sessionStorage", SCROLL_KEY);
     if (scroll !== null) {
       try {
@@ -342,13 +514,24 @@
       window.scrollTo(0, Number(scroll));
     }
 
+    const live = liveFleet(track);
     const busy = () =>
       document.activeElement?.matches("input, select") ||
       document.querySelector("[data-service-search]")?.value ||
       document.querySelector("details[open], dialog[open]") ||
       side?.classList.contains("open");
+    // Anything else that holds a full reload holds this refresh too.
+    const holdsLive = () =>
+      (document.activeElement?.matches("input, select") &&
+        !document.activeElement.matches("[data-host-search]")) ||
+      side?.classList.contains("open") || live.interrupted();
     setInterval(() => {
-      if (document.visibilityState === "visible" && !busy()) window.location.reload();
+      if (document.visibilityState !== "visible") return;
+      if (live?.wanted()) {
+        if (!holdsLive()) live.refresh();
+      } else if (!busy()) {
+        window.location.reload();
+      }
     }, REFRESH_MS);
   });
 })();

@@ -310,6 +310,129 @@ test.describe("fleet page", () => {
     await expect(hostRow(page, "ares")).toBeVisible();
   });
 
+  // PHAROS-367: the minute tick refreshes Fleet in place while the reader
+  // searches or has a disclosure open. The background fetch is rewritten so
+  // a change is visible; the page itself stays as the server drew it.
+  const SUB = "All hosts at a glance";
+  async function refreshedFleet(page, edit = (html) => html.replace(SUB, "Refreshed in place")) {
+    await page.route((url) => url.pathname === "/", async (route) => {
+      const response = await route.fetch();
+      const fetched = route.request().resourceType() === "fetch";
+      const body = await response.text();
+      await route.fulfill({ response, body: fetched ? edit(body) : body });
+    });
+  }
+  const tick = (page) => page.clock.runFor(61_000);
+
+  test("a search keeps its query, focus and caret while the status refreshes", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("artem");
+    await box.evaluate((input) => input.setSelectionRange(2, 2));
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(box).toBeFocused();
+    await expect(box).toHaveValue("artem");
+    expect(await box.evaluate((input) => [input.selectionStart, input.selectionEnd])).toEqual([2, 2]);
+    await expect(hostRow(page, "artemis")).toBeVisible();
+    await expect(hostRow(page, "ares")).toBeHidden();
+    // Typing goes on, against the new content.
+    await page.keyboard.type("x");
+    await expect(box).toHaveValue("arxtem");
+    await expect(page.locator("[data-host-empty]")).toBeVisible();
+    await expect(page).toHaveURL(/q=arxtem/);
+  });
+
+  test("an open disclosure stays open and the page stays where it was", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    const handled = page.locator("details.handled");
+    await handled.locator("summary").click();
+    await expect(handled).toHaveAttribute("open", "");
+    await page.evaluate(() => window.scrollTo(0, 300));
+    const y = await page.evaluate(() => window.scrollY);
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(page.locator("details.handled")).toHaveAttribute("open", "");
+    await expect(page.locator("details.handled summary")).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(y);
+  });
+
+  test("Hidden hosts keeps the reader's choice across a refresh", async ({ page }) => {
+    // Hiding needs a signed-in operator, so the card is drawn into both pages.
+    const card = (label) =>
+      `<details class="card hidden-hosts" data-host-group id="hidden-hosts"><summary><strong>Hidden hosts (1)</strong></summary><ul><li data-host="zeus server">${label}</li></ul></details>`;
+    const withCard = (label) => (html) => html.replace('<details class="card handled"', card(label) + '<details class="card handled"');
+    await page.clock.install();
+    await page.route((url) => url.pathname === "/", async (route) => {
+      const response = await route.fetch();
+      const fetched = route.request().resourceType() === "fetch";
+      const body = withCard(fetched ? "zeus refreshed" : "zeus")(await response.text());
+      await route.fulfill({ response, body: fetched ? body.replace(SUB, "Refreshed in place") : body });
+    });
+    await page.goto("/");
+    const hidden = page.locator("#hidden-hosts");
+    await hidden.locator("summary").click();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hidden).toHaveAttribute("open", "");
+    await expect(hidden).toContainText("zeus refreshed");
+
+    // A search opens it; closing it by hand while the search stands is kept.
+    await page.getByLabel("Search hosts").fill("zeus");
+    await expect(hidden).toHaveAttribute("open", "");
+    await hidden.locator("summary").click();
+    await expect(hidden).not.toHaveAttribute("open", "");
+    await page.evaluate(() => { document.querySelector(".top-sub").textContent = "Before"; });
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(hidden).not.toHaveAttribute("open", "");
+    await expect(page.getByLabel("Search hosts")).toHaveValue("zeus");
+  });
+
+  test("a refresh that fails says so and keeps the page; the next one clears it", async ({ page }) => {
+    await page.clock.install();
+    await page.route((url) => url.pathname === "/", (route) =>
+      route.request().resourceType() === "fetch" ? route.abort() : route.continue());
+    await page.goto("/");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("artem");
+    await tick(page);
+    const note = page.locator("[data-refresh-failed]");
+    await expect(note).toContainText("Couldn't refresh since");
+    await expect(note).toContainText("may be out of date");
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+    await expect(box).toBeFocused();
+    await expect(hostRow(page, "artemis")).toBeVisible();
+
+    await page.unrouteAll();
+    await refreshedFleet(page);
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(note).toHaveCount(0);
+    await expect(box).toHaveValue("artem");
+  });
+
+  test("an open dialog holds the refresh", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    const fetched = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "fetch") fetched.push(request.url());
+    });
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("artem");
+    await page.locator('[aria-controls="release-history"]').click();
+    await expect(page.locator("#release-history")).toHaveAttribute("open", "");
+    await tick(page);
+    await page.waitForTimeout(500);
+    expect(fetched).toEqual([]);
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+  });
+
   test("a browser that refuses storage still runs the page", async ({ page }) => {
     await page.addInitScript(() => {
       for (const name of ["localStorage", "sessionStorage"]) {
