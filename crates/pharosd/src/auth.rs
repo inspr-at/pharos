@@ -2473,6 +2473,34 @@ mod tests {
         .await
     }
 
+    // Only the test binary can serve a Fleet signed in through the mock issuer.
+    // The browser gets the callback's cookies directly and closes stdin when done.
+    #[tokio::test]
+    #[ignore = "started by tests/browser/fleet.spec.mjs"]
+    async fn signed_in_browser_fleet() {
+        let dir = PathBuf::from(std::env::var_os("PHAROS_BROWSER_RUN_DIR").unwrap());
+        let (provider, issuer) = start_mock_oidc().await;
+        let auth = auth_for_provider(&provider).await;
+        let state = crate::AppState {
+            auth: auth.clone(),
+            store: Arc::new(crate::store::Store::new(Some(dir.join("hosts.json"))).unwrap()),
+            ..crate::tests::report_test_state()
+        };
+        let app = crate::routes::build_router(state).route(
+            "/fixture/sign-in",
+            get(move || async move { sign_in_through_provider(&auth, &provider).await }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        println!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        tokio::task::spawn_blocking(|| std::io::stdin().read_line(&mut String::new()))
+            .await
+            .unwrap()
+            .unwrap();
+        task.abort();
+        issuer.shutdown().await;
+    }
+
     #[tokio::test]
     async fn the_login_allow_list_refuses_anyone_else_with_no_session() {
         let (provider, server) = start_mock_oidc().await;

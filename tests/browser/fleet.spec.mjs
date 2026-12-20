@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { fleetData, freshReports } from "./fixtures.mjs";
@@ -387,10 +388,18 @@ test.describe("fleet page", () => {
     await expect(manual).toHaveJSProperty("readOnly", true);
     await expect(manual).toBeFocused();
     expect(await selected()).toBe("192.0.2.11");
+    await page.evaluate(() => {
+      const input = document.querySelector("#host-actions input");
+      window.manualKeyPrevented = {};
+      window.addEventListener("keydown", (event) => {
+        if (event.target === input && (event.key === "Home" || event.key === "ArrowDown")) {
+          window.manualKeyPrevented[event.key] = event.defaultPrevented;
+        }
+      }, false);
+    });
     await page.keyboard.press("Home");
-    await page.keyboard.press("Shift+ArrowRight");
-    expect(await selected()).toBe("1");
     await page.keyboard.press("ArrowDown");
+    expect(await page.evaluate(() => window.manualKeyPrevented)).toEqual({ Home: false, ArrowDown: false });
     await expect(manual).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(panel).toBeHidden();
@@ -409,6 +418,39 @@ test.describe("fleet page", () => {
     await expect(panel).toBeHidden();
     await expect(more).toBeFocused();
     await expect(more).toBeInViewport();
+  });
+
+  test("after Escape the closed host trigger keeps focus when the layout changes", async ({ page }) => {
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    await more.press("Enter");
+    await expect(page.locator("#host-actions")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    await expect(more).toBeFocused();
+    await expect(more).toBeInViewport();
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("a touch held before the host trigger takes focus holds the minute tick", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    const requests = [];
+    page.on("request", (request) => {
+      if (request.url() === page.url()) requests.push(request.resourceType());
+    });
+    await more.dispatchEvent("pointerdown", { pointerType: "touch", buttons: 1 });
+    await expect(more).not.toBeFocused();
+    await tick(page);
+    await more.dispatchEvent("pointerup", { pointerType: "touch" });
+    expect(requests).toEqual([]);
+    await more.focus();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    expect(requests).toEqual(["fetch"]);
   });
 
   test("host actions keep focus through the minute tick and bind again after a refresh", async ({ page }) => {
@@ -432,8 +474,40 @@ test.describe("fleet page", () => {
     await expect(page).toHaveURL(/\/hosts\/demeter#watched$/);
   });
 
-  // Loopback has no signed-in preferences. Model the form and both layouts'
-  // submitters at the HTTP boundary. Rust tests cover the real POST.
+  test("without JavaScript the server-rendered disclosure posts only the chosen host", async ({ browser, viewport }) => {
+    // The test binary owns the mock sign-in. Allow for its first build.
+    test.setTimeout(180_000);
+    const context = await browser.newContext({ javaScriptEnabled: false, viewport });
+    const server = spawn("cargo", [
+      "test", "--locked", "-p", "pharosd", "auth::tests::signed_in_browser_fleet", "--", "--exact", "--ignored", "--nocapture",
+    ], { stdio: ["pipe", "pipe", "inherit"] });
+    try {
+      let origin;
+      for await (const line of createInterface({ input: server.stdout })) {
+        origin = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+        if (origin) break;
+      }
+      expect(origin).toBeTruthy();
+      const page = await context.newPage();
+      await page.goto(origin + "/fixture/sign-in");
+      await expect(page.locator("[data-logout-form]")).toHaveCount(1);
+      const host = phone(page) ? "zeus" : "demeter";
+      const fallback = hostRow(page, host).locator(".host-fallback");
+      await fallback.locator("summary").click();
+      const posted = page.waitForRequest("**/fleet/visibility");
+      await fallback.getByRole("button", { name: "Hide " + host }).click();
+      const request = await posted;
+      expect(request.method()).toBe("POST");
+      expect([...new URLSearchParams(request.postData())]).toEqual([["arrange", "site"], ["q", ""], ["hide", host]]);
+      await expect(page.locator(`#hidden-hosts [name="unhide"][value="${host}"]`)).toHaveCount(1);
+    } finally {
+      server.stdin.end();
+      await context.close();
+    }
+  });
+
+  // The shared server has no signed-in preferences. Model the form and both
+  // layouts' submitters at the HTTP boundary for the live refresh tests.
   function withVisibility(html, ...hosts) {
     const form = '<form id="visibility" action="/fleet/visibility" method="post" hidden><input type="hidden" name="q"></form>';
     let body = html.replace('<p class="host-empty"', form + '<p class="host-empty"');
@@ -821,6 +895,30 @@ test.describe("fleet page", () => {
     const request = await posted;
     expect(request.method()).toBe("POST");
     expect(new URLSearchParams(request.postData()).getAll("hide")).toEqual(["artemis"]);
+  });
+
+  test("without popovers the same host's summary keeps focus when the layout changes", async ({ page }) => {
+    await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus") });
+    await page.goto("/");
+    await hostRow(page, "zeus").locator(".host-fallback > summary").focus();
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    const summary = hostRow(page, "zeus").locator(".host-fallback > summary");
+    await expect(summary).toBeFocused();
+    await expect(summary).toBeInViewport();
+  });
+
+  test("without popovers a closed host disclosure keeps focus through a refresh", async ({ page }) => {
+    await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus") });
+    await page.goto("/");
+    const summary = hostRow(page, "zeus").locator(".host-fallback > summary");
+    await summary.focus();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(summary).toBeFocused();
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
   });
 
   test("without popovers only the chosen host disclosure stays open and focused after refresh", async ({ page }) => {

@@ -19,6 +19,7 @@
   const THEME_KEY = "pharos-theme";
   const SCROLL_KEY = "pharos-scroll";
   const REFRESH_MS = 60_000;
+  const HOST_TRIGGER = ".host-more, .host-fallback > summary";
 
   const root = document.documentElement;
   const saved = stored("localStorage", THEME_KEY);
@@ -184,14 +185,25 @@
   // tables and container queries. Keep ordinary links and buttons in tab order.
   function hostActions() {
     const template = document.getElementById("host-action-template");
-    if (!template || !HTMLElement.prototype.showPopover) return null;
+    if (!template) return null;
+    let opener;
+    let focused;
+    document.addEventListener("focusin", ({ target }) => {
+      focused = target.matches(HOST_TRIGGER) ? target : null;
+    });
+    document.addEventListener("focusout", ({ target }) => {
+      // The old layout can lose focus before the resize event reaches us.
+      if (target === focused && target.getClientRects().length) focused = null;
+    });
+    window.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("resize", place);
+    if (!HTMLElement.prototype.showPopover) return null;
     const source = template.content.querySelector(".host-more");
     const panel = template.content.querySelector("#host-actions").cloneNode(true);
     document.body.append(panel);
     const feedback = panel.querySelector("[role=status]");
     const manual = panel.querySelector("input");
     const hide = panel.querySelector("[data-hide-action]");
-    let opener;
     let operation = 0;
 
     function bind() {
@@ -223,16 +235,19 @@
     }
 
     function place() {
-      if (!opener) return;
-      const box = opener.getBoundingClientRect();
+      const trigger = opener || focused;
+      if (!trigger?.isConnected) return;
+      const box = trigger.getBoundingClientRect();
       if (!box.width) {
         // The other layout now owns the visible trigger for this host.
-        const other = [...document.querySelectorAll(".host-more")].find((button) =>
-          button.value === opener.value && button.getClientRects().length);
+        const host = trigger.closest("[data-host]").dataset.host;
+        const other = [...document.querySelectorAll(HOST_TRIGGER)].find((node) =>
+          node.closest("[data-host]").dataset.host === host && node.getClientRects().length);
         close();
         other?.focus();
         return;
       }
+      if (!opener) return;
       const view = window.visualViewport;
       const left = (view?.offsetLeft ?? 0) + 8;
       const top = (view?.offsetTop ?? 0) + 8;
@@ -328,9 +343,7 @@
         manual.scrollIntoView({ block: "nearest" });
       }
     });
-    window.addEventListener("resize", place);
-    window.visualViewport?.addEventListener("resize", place);
-    window.addEventListener("scroll", place, true);
+    window.addEventListener("scroll", () => { if (opener) place(); }, true);
     bind();
     return { bind, active: () => Boolean(opener) };
   }
@@ -539,7 +552,7 @@
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
-      document.activeElement === input || document.activeElement?.matches(".host-more") ||
+      document.activeElement === input || document.activeElement?.matches(HOST_TRIGGER) ||
       input.value.trim() !== "" || choice !== null ||
       Boolean(content.querySelector("details[open]"));
     const selecting = () => {
@@ -764,7 +777,7 @@
       }
     };
 
-    return { wanted, held, refresh, selecting, hold: () => { if (selecting()) selectionHolds++; } };
+    return { wanted, held, refresh, pressed: () => pressed, hold: () => { if (selecting()) selectionHolds++; } };
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -833,7 +846,7 @@
         !document.activeElement.matches("[data-host-search]")) ||
       side?.classList.contains("open"), actions);
     setInterval(() => {
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible" || live?.pressed()) return;
       if (live?.wanted()) {
         if (live.held()) live.hold();
         else live.refresh();
