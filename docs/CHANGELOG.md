@@ -1,5 +1,9 @@
 # Pharos Changelog
 
+## 261220143148.0.0 - 2026-12-20
+
+- Each host on Fleet has a ⋯ menu: open the host, jump to its services or watched CVEs, copy its link or an available IP address, or choose Hide from Fleet. Hide moved from the eye icon into this menu. Without JavaScript a small fallback still offers Hide. The menu stays put and in view on short screens, survives the minute refresh, and keeps your focus and place; if copying is blocked, the button says so and offers the value to select (PHAROS-369).
+
 ## 261219051601.0.0 - 2026-12-19
 
 - Fleet stays live while you search or look at Hidden hosts: the minute refresh now updates the page in place, keeping the search, its cursor, open sections, your Hidden hosts choice and the scroll. If a refresh fails, a notice says the status may be out of date until the next one succeeds; a change of sign-in or release asks for a reload instead (PHAROS-367).
