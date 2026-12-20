@@ -246,6 +246,7 @@
     const hide = panel.querySelector("[data-hide-action]");
     const copyLabels = { link: "host link", tailnet: "tailnet IP", lan: "LAN IP", public: "public IP" };
     let operation = 0;
+    let pointerCopyScrollTop = null;
     let lastScrollX;
     let lastScrollY;
 
@@ -360,7 +361,11 @@
     }
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside);
-    panel.addEventListener("focusin", revealFocus);
+    panel.addEventListener("focusin", ({ target }) => {
+      // Neither pressing a clipped Copy button nor focusing its fallback should move it under the pointer.
+      if (target.matches("[data-copy]:active") || (target === manual && pointerCopyScrollTop !== null)) return;
+      revealFocus();
+    });
     document.addEventListener("keydown", (event) => {
       if (!opener || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key === "Escape") {
@@ -390,12 +395,18 @@
         feedback.textContent = "Copied " + copyLabels[button.dataset.copy];
       } catch {
         if (id !== operation) return;
+        // Keyboard clicks have detail 0 and should reveal the field.
+        if (event.detail > 0) pointerCopyScrollTop = panel.scrollTop;
         // Focusing the labelled field already announces how to copy.
         feedback.textContent = "";
         manual.value = button.value;
         manual.hidden = false;
         manual.focus({ preventScroll: true });
         manual.select();
+        if (pointerCopyScrollTop !== null) {
+          panel.scrollTop = pointerCopyScrollTop;
+          pointerCopyScrollTop = null;
+        }
       }
     });
     window.addEventListener("scroll", (event) => {

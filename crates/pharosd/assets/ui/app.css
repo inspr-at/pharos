@@ -443,6 +443,7 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   border-radius:14px; color:var(--ink); background:var(--surface);
   box-shadow:0 12px 36px rgb(3 23 43 / 16%),0 2px 6px rgb(3 23 43 / 8%);
   font:500 14px/20px var(--sans); text-align:left; overflow-y:auto; overscroll-behavior:contain;
+  scroll-padding-block:4px;
 }
 .host-actions .action-heading {
   padding:5px 10px 4px; color:var(--muted); overflow-wrap:anywhere;
@@ -472,7 +473,11 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   color:var(--muted); font:12px/16px var(--mono); overflow-wrap:anywhere; margin-left:auto;
 }
 @media (pointer:coarse), (max-width:700px) {
-  .host-actions { padding-block:4px; }
+  .host-actions {
+    padding-block:4px;
+    /* A short panel may have less than 4px to spare on each side of a 44px action. */
+    scroll-padding-block:clamp(0px, (100% - 44px) / 2, 4px);
+  }
   .host-actions hr { margin-block:3px; }
   .host-actions .action-heading { padding-block:3px 2px; }
   .fl .host-actions :is(a,button) { min-height:44px; }

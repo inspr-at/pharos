@@ -502,6 +502,39 @@ test.describe("fleet page", () => {
     }
   });
 
+  for (const [width, height] of [[1440, 576], [1440, 600], [390, 640]]) {
+  test(`double-clicking Copy at fixed coordinates keeps a clipped host menu still at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const { more, panel, posts } = await hideableHostActions(page);
+    const manual = panel.locator("input");
+    for (const [key, value] of [
+      ["tailnet", "192.0.2.10"], ["lan", "192.0.2.11"],
+      ["link", new URL("/hosts/demeter", page.url()).href],
+    ]) {
+      await openCenteredHostMenu(more);
+      const trigger = await more.boundingBox();
+      expect(Math.abs(trigger.y + trigger.height / 2 - height / 2)).toBeLessThan(2);
+      expect(await panel.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+      const copy = panel.locator(`[data-copy="${key}"]`);
+      const menu = await panel.boundingBox();
+      let box = await copy.boundingBox();
+      // The larger touch targets can put the last button's centre outside the panel.
+      if (box.y + box.height / 2 >= menu.y + menu.height) {
+        await copy.evaluate((button) => button.scrollIntoView({ block: "nearest", container: "nearest" }));
+        box = await copy.boundingBox();
+      }
+      const before = await panel.evaluate((node) => node.scrollTop);
+      await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(manual).toBeFocused();
+      await expect(manual).toHaveValue(value);
+      expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe(value);
+      expect(await panel.evaluate((node) => node.scrollTop)).toBe(before);
+      expect(posts).toEqual([]);
+      await page.keyboard.press("Escape");
+    }
+  });
+  }
+
   test("a second click on Copy above the trigger cannot hide the host", async ({ page }) => {
     await page.setViewportSize({ width: page.viewportSize().width, height: 480 });
     const { more, panel, posts } = await hideableHostActions(page);
