@@ -450,9 +450,9 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 }
 .host-actions strong { font:600 13px/18px var(--mono); }
 .host-actions [role=status] { font:600 12px/18px var(--sans); color:var(--ok); }
-.host-actions code {
-  display:block; padding:6px 10px; font:12px/18px var(--mono);
-  user-select:all; overflow-wrap:anywhere; color:var(--ink-2);
+.host-actions input {
+  width:100%; padding:6px 10px; font:12px/18px var(--mono);
+  border:1px solid var(--line-2); border-radius:7px; background:var(--surface); color:var(--ink-2);
 }
 .host-actions hr { border:0; border-top:1px solid var(--line); margin:5px 8px; }
 .fl .host-actions :is(a,button) {

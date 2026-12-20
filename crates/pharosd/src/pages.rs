@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 use pharos_core::contact::{ContactSource, ContactState, ContactTone, HostContact};
 use pharos_core::cve_status::{CveStatus, CveStatusSource};
 use pharos_core::fleet_data::{
-    Availability, CveSeverity, FleetCve, FleetCveState, FleetData, FleetHostKind, HandledCves,
-    TailnetState, KERNEL_COMPONENT,
+    Availability, CveSeverity, FleetCve, FleetCveState, FleetData, FleetHost, FleetHostKind,
+    HandledCves, TailnetState, KERNEL_COMPONENT,
 };
 use pharos_core::updates_due::{
     host_update_checks, UpdateCheck, UpdateChecks, UpdateDue, UpdatesSource, UpdatesState,
@@ -736,6 +736,13 @@ fn kernel_html(row: &HostRow) -> String {
     format!(r#"<span class="mono">{}</span>{next}"#, e(kernel))
 }
 
+fn tailnet_ip(host: &FleetHost) -> Option<&str> {
+    match host.tailnet.state {
+        TailnetState::None => None,
+        _ => host.tailnet.ip.as_deref(),
+    }
+}
+
 fn address_html(row: &HostRow) -> String {
     let Some(host) = row.declared.as_ref() else {
         return unknown_mark();
@@ -774,13 +781,13 @@ fn host_label(base: &PublicBasePath, row: &HostRow) -> String {
     )
 }
 
-fn fleet_label(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> String {
+fn fleet_label(base: &PublicBasePath, view: &FleetView, row: &HostRow, layout: &str) -> String {
     let label = host_label(base, row);
     // Without scripting, Hide stays one deliberate disclosure away. Its
     // submitter is also the authority for whether the enhanced menu offers it.
     let fallback = if view.hidden.is_some() {
         format!(
-            r#"<details class="host-fallback"><summary aria-label="Actions for {name}">⋯</summary><button class="hide-host" form="visibility" type="submit" name="hide" value="{name}" aria-label="Hide {name}">Hide</button></details>"#,
+            r#"<details class="host-fallback" id="host-fallback-{layout}-{name}"><summary aria-label="Actions for {name}">⋯</summary><button class="hide-host" form="visibility" type="submit" name="hide" value="{name}" aria-label="Hide {name}">Hide</button></details>"#,
             name = e(&row.name)
         )
     } else {
@@ -792,7 +799,7 @@ fn fleet_label(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> String
     }
     if let Some(host) = &row.declared {
         for (kind, address) in [
-            ("tailnet", host.tailnet.ip.as_deref()),
+            ("tailnet", tailnet_ip(host)),
             ("lan", host.lan.as_deref()),
             ("public", host.public.as_deref()),
         ] {
@@ -821,7 +828,7 @@ fn host_actions() -> String {
 <button type="button" data-copy="lan">{copy}Copy LAN IP<span></span></button>
 <button type="button" data-copy="public">{copy}Copy public IP<span></span></button>
 <div data-hide-action hidden><hr><button disabled type="submit" form="visibility" name="hide">{hide}Hide from Fleet</button></div>
-<code hidden></code>
+<input type="text" aria-label="Copy manually" readonly hidden>
 </div></template>"#,
         more = icon("more", ""),
         server = icon("server", "i16"),
@@ -905,7 +912,7 @@ fn fleet_row(
         r#"<tr{class} data-host="{search}"{hidden}><th scope="row" class="host">{label}<span class="role">{role}</span></th>{strip}<td>{os}</td><td>{kernel}</td><td class="contact"><span class="line {tone}">{contact_icon}{contact}</span><span class="sub">{source_icon}{source_text}</span></td><td>{address}</td><td class="{security_class}">{security}{note}</td></tr>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
-        label = fleet_label(base, view, row),
+        label = fleet_label(base, view, row, "table"),
         strip = if let Some(strip) = services {
             if strip.is_empty() {
                 format!("<td>{}</td>", none_mark())
@@ -965,7 +972,7 @@ fn phone_item(
         r#"<li class="hitem {class}" data-host="{search}"{hidden}><div class="hrow">{label}</div>{strip}<span class="hmeta">{meta}</span><span class="haddress">{address}</span><span class="hcontact {tone}">{contact_icon}{contact}&nbsp;· {source}</span><div class="{security_class}">{security}{note}</div></li>"#,
         search = e(&row.search_text()),
         hidden = hidden_attr(row, query),
-        label = fleet_label(base, view, row),
+        label = fleet_label(base, view, row, "card"),
         // Keep metadata separators with the preceding word across platform fonts.
         meta = meta.join("&nbsp;· "),
         address = address_html(row),
@@ -2843,10 +2850,7 @@ pub(super) fn render_host(
     }
 
     let declared = row.declared.as_ref();
-    let tailnet = declared.and_then(|host| match host.tailnet.state {
-        TailnetState::None => None,
-        _ => host.tailnet.ip.as_deref(),
-    });
+    let tailnet = declared.and_then(tailnet_ip);
     let mut about = vec![
         kv(
             "OS",
@@ -3139,6 +3143,12 @@ mod tests {
         // Both layouts offer a real form submitter even without JavaScript.
         assert_eq!(html.matches(r#"aria-label="Actions for ares""#).count(), 2);
         assert_eq!(html.matches(r#"name="hide" value="ares""#).count(), 2);
+        for name in ["ares", "zeus"] {
+            for layout in ["table", "card"] {
+                let id = format!(r#"id="host-fallback-{layout}-{name}""#);
+                assert_eq!(html.matches(&id).count(), 1);
+            }
+        }
         view.hidden = Some(["ares".to_string(), "zeus".to_string()].into());
         assert_eq!(fleet_counts(&view).affected, 0);
         assert_eq!(fleet_counts(&view).unknown, 0);
@@ -3169,6 +3179,17 @@ mod tests {
 
     fn fleet_page(view: &FleetView) -> String {
         render_fleet(&PublicBasePath::root(), None, view, &FleetQuery::default())
+    }
+
+    #[test]
+    fn fleet_actions_only_offer_a_tailnet_ip_when_the_host_has_a_tailnet() {
+        for (state, copies) in [("none", 0), ("online", 2), ("offline", 2)] {
+            let mut host = listed("ares", serde_json::json!({}));
+            host["tailnet"] = serde_json::json!({ "state": state, "ip": "192.0.2.10" });
+            let fleet = data(serde_json::json!([]), serde_json::json!([host]));
+            let html = fleet_page(&view_of(Some(fleet), None, vec![]));
+            assert_eq!(html.matches(r#"data-tailnet="192.0.2.10""#).count(), copies);
+        }
     }
 
     fn sentence(view: &FleetView, name: &str) -> String {

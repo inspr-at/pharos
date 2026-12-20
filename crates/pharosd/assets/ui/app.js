@@ -189,7 +189,7 @@
     const panel = template.content.querySelector("#host-actions").cloneNode(true);
     document.body.append(panel);
     const feedback = panel.querySelector("[role=status]");
-    const manual = panel.querySelector("code");
+    const manual = panel.querySelector("input");
     const hide = panel.querySelector("[data-hide-action]");
     let opener;
     let operation = 0;
@@ -203,6 +203,7 @@
           button.dataset.hide = fallback.querySelector("button").value;
           fallback.remove();
         }
+        button.value = host;
         button.title = "Actions for " + host;
         button.setAttribute("aria-label", button.title);
         label.append(button);
@@ -224,13 +225,21 @@
     function place() {
       if (!opener) return;
       const box = opener.getBoundingClientRect();
+      if (!box.width) {
+        // The other layout now owns the visible trigger for this host.
+        const other = [...document.querySelectorAll(".host-more")].find((button) =>
+          button.value === opener.value && button.getClientRects().length);
+        close();
+        other?.focus();
+        return;
+      }
       const view = window.visualViewport;
       const left = (view?.offsetLeft ?? 0) + 8;
       const top = (view?.offsetTop ?? 0) + 8;
       const width = (view?.width ?? root.clientWidth) - 16;
       const height = (view?.height ?? root.clientHeight) - 16;
       const bottom = top + height;
-      if (!box.width || box.bottom < top || box.top > bottom) return close();
+      if (box.bottom < top || box.top > bottom) return close();
       panel.style.maxWidth = width + "px";
       panel.style.maxHeight = height + "px";
       const x = box.left + box.width / 2 > left + width / 2 ? box.right - panel.offsetWidth : box.left;
@@ -289,7 +298,7 @@
         close(true);
         return;
       }
-      if (!panel.contains(event.target)) return;
+      if (event.target === manual || !panel.contains(event.target)) return;
       const items = [...panel.querySelectorAll("a,button")].filter((item) => item.getClientRects().length);
       const index = items.indexOf(event.target);
       const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
@@ -311,9 +320,11 @@
       } catch {
         if (id !== operation) return;
         feedback.textContent = "Copy manually";
-        manual.textContent = button.value;
+        manual.value = button.value;
         manual.hidden = false;
         place();
+        manual.focus({ preventScroll: true });
+        manual.select();
         manual.scrollIntoView({ block: "nearest" });
       }
     });
