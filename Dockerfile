@@ -12,7 +12,7 @@ RUN GIT_COMMIT="${GIT_COMMIT}" cargo build --release --locked -p pharosd -p phar
     && strip target/release/pharosd target/release/pharos-beacon target/release/pharos
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-ARG DEBIAN_SNAPSHOT=20261216T060000Z
+ARG DEBIAN_SNAPSHOT=20261220T060000Z
 LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # git: the beacon shells out to it for commits-behind (rev-list HEAD..@{u}).
 # restic: optional PHAROS_BACKUP_MODE=restic collector; no credentials are
@@ -37,8 +37,11 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 # known fixed HIGH/CRITICAL findings, which limits but does not exclude that.
 # PHAROS-358 release: snapshot 20261216T060000Z carries shadow 1:4.13.1+dfsg1-0+deb12u1
 # (login, passwd; CVE-2026-150246, HIGH), first seen in debian-security 20261215T195315Z.
+# PHAROS-369 release: snapshot 20261220T060000Z carries expat 2.5.0-1+deb12u6 (CVE-2026-113351,
+# CVE-2026-115506, CVE-2026-117610, CVE-2026-118370, CVE-2026-137992; HIGH), first seen in
+# debian-security 20261219T135308Z.
 # Keep the explicit PCRE2 pin aligned with the refreshed snapshot. libexpat1 is not in the base image;
-# the install below pins it to the fixed deb12u5 (CVE-2025-59375, CVE-2026-77214). HTTP transport
+# the install below pins it to the fixed deb12u6 (and the earlier CVE-2025-59375, CVE-2026-77214). HTTP transport
 # is safe here because apt verifies Debian's signed Release metadata and package
 # hashes.
 RUN printf '%s\n' \
@@ -59,7 +62,7 @@ RUN printf '%s\n' \
     && apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends git ca-certificates=20250419~deb12u2 iputils-ping \
-      libpcre2-8-0=10.42-1+deb12u2 libexpat1=2.5.0-1+deb12u5 openssh-client restic \
+      libpcre2-8-0=10.42-1+deb12u2 libexpat1=2.5.0-1+deb12u6 openssh-client restic \
     && setcap -r /usr/bin/ping \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 pharos
