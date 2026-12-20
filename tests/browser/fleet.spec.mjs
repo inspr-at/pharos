@@ -335,6 +335,103 @@ test.describe("fleet page", () => {
   const rounds = (page, n) => expect(page.locator(".main-in")).toHaveAttribute("data-live-rounds", String(n));
   const phone = (page) => (page.viewportSize()?.width ?? 1440) <= 700;
 
+  test("host actions use the selected row on desktop and phone, without changing preferences", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async (value) => { window.copied = value; } } });
+    });
+    await page.goto("/");
+    const more = (name) => page.getByRole("button", { name: "Actions for " + name });
+    const panel = page.locator("#host-actions");
+    await more("demeter").click();
+    await expect(panel.getByText("demeter", { exact: true })).toBeVisible();
+    await expect(panel.getByRole("link", { name: "Open host" })).toHaveAttribute("href", new URL("/hosts/demeter", page.url()).href);
+    await expect(panel.getByRole("link", { name: "Services" })).toHaveAttribute("href", /\/hosts\/demeter#services$/);
+    await expect(panel.getByRole("link", { name: "Watched CVEs" })).toHaveAttribute("href", /\/hosts\/demeter#watched$/);
+    await expect(panel.getByText("Hide from Fleet")).toBeHidden();
+    await panel.getByText("Copy host link").click();
+    expect(await page.evaluate(() => window.copied)).toBe(new URL("/hosts/demeter", page.url()).href);
+    await panel.getByText("Copy LAN IP").click();
+    expect(await page.evaluate(() => window.copied)).toBe("192.0.2.11");
+    await expect(panel.getByRole("status")).toHaveText("Copied");
+    await page.keyboard.press("Escape");
+    await expect(more("demeter")).toBeFocused();
+    await more("nyx").press("Enter");
+    await expect(panel.getByText("Copy LAN IP")).toBeHidden();
+    await expect(panel.getByText("Copy tailnet IP")).toBeHidden();
+    await expect(panel.getByText("Services")).toBeHidden();
+    await expect(panel.getByRole("status")).toBeEmpty();
+    await panel.getByText("Copy host link").click();
+    expect(await page.evaluate(() => window.copied)).toBe(new URL("/hosts/nyx", page.url()).href);
+    await page.getByLabel("Search hosts").click();
+    await expect(panel).toBeHidden();
+  });
+
+  test("host actions offer selectable text when clipboard access fails", async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+    await page.goto("/");
+    const panel = page.locator("#host-actions");
+    await page.getByRole("button", { name: "Actions for demeter" }).click();
+    await panel.getByText("Copy LAN IP").click();
+    await expect(panel.getByRole("status")).toHaveText("Copy manually");
+    await expect(panel.locator("code")).toHaveText("192.0.2.11");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Actions for nyx" }).click();
+    await expect(panel.locator("code")).toBeHidden();
+  });
+
+  test("host actions keep focus through the minute tick and bind again after a refresh", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/?arrange=name&q=demeter");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    const panel = page.locator("#host-actions");
+    await more.press("Enter");
+    await expect(panel.getByText("Open host")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await tick(page);
+    await expect(panel.getByText("Services")).toBeFocused();
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+    await page.keyboard.press("Escape");
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(more).toBeFocused();
+    await more.click();
+    await panel.getByText("Watched CVEs").click();
+    await expect(page).toHaveURL(/\/hosts\/demeter#watched$/);
+  });
+
+  test("host actions submit Hide and Unhide only for the chosen host with the current query", async ({ page }) => {
+    // Loopback has no signed-in preferences. Model the form at the HTTP
+    // boundary, as in the earlier-sign-in test. Rust tests cover the real POST.
+    const posted = [];
+    const form = '<form id="visibility" action="/fleet/visibility" method="post" hidden><input type="hidden" name="q"></form>';
+    const fallback = '<details class="host-fallback"><summary>⋯</summary><button form="visibility" name="hide" value="zeus">Hide</button></details>';
+    const draw = (html) => {
+      const body = html.replace('<p class="host-empty"', form + '<p class="host-empty"');
+      if (posted.length === 1) return withHidden("ok")(body)
+        .replace('id="hidden-hosts">', 'id="hidden-hosts" open>')
+        .replace('<span class="zeus-status">ok</span>', '<button form="visibility" name="unhide" value="zeus">Unhide</button>');
+      return body.replaceAll('>zeus</a></span></div>', '>zeus</a></span>' + fallback + '</div>');
+    };
+    const fleet = await (await page.request.get("/?q=zeu")).text();
+    await page.route("**/fleet/visibility", async (route) => {
+      expect(route.request().method()).toBe("POST");
+      posted.push(Object.fromEntries(new URLSearchParams(route.request().postData())));
+      await route.fulfill({ contentType: "text/html", body: draw(fleet) });
+    });
+    await refreshedFleet(page, { drawn: draw });
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("zeu");
+    const more = page.getByRole("button", { name: "Actions for zeus" });
+    await more.click();
+    expect(posted).toEqual([]);
+    await page.getByText("Hide from Fleet").click();
+    await expect.poll(() => posted.length).toBe(1);
+    await page.getByRole("button", { name: "Unhide" }).click();
+    await expect(page.locator("#hidden-hosts")).toHaveCount(0);
+    expect(posted).toEqual([{ hide: "zeus", q: "zeu" }, { unhide: "zeus", q: "zeu" }]);
+  });
+
   test("a search keeps its query, focus and caret while the status refreshes", async ({ page }) => {
     await page.clock.install();
     await refreshedFleet(page);

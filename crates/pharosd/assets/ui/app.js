@@ -180,6 +180,150 @@
     return { bind, close };
   }
 
+  // One non-modal disclosure. The top layer escapes sticky cells, scrolling
+  // tables and container queries. Keep ordinary links and buttons in tab order.
+  function hostActions() {
+    const template = document.getElementById("host-action-template");
+    if (!template || !HTMLElement.prototype.showPopover) return null;
+    const source = template.content.querySelector(".host-more");
+    const panel = template.content.querySelector("#host-actions").cloneNode(true);
+    document.body.append(panel);
+    const feedback = panel.querySelector("[role=status]");
+    const manual = panel.querySelector("code");
+    const hide = panel.querySelector("[data-hide-action]");
+    let opener;
+    let operation = 0;
+
+    function bind() {
+      for (const label of document.querySelectorAll(".fleet-label")) {
+        const button = source.cloneNode(true);
+        const host = label.querySelector(".hostname").textContent;
+        const fallback = label.querySelector(".host-fallback");
+        if (fallback) {
+          button.dataset.hide = fallback.querySelector("button").value;
+          fallback.remove();
+        }
+        button.title = "Actions for " + host;
+        button.setAttribute("aria-label", button.title);
+        label.append(button);
+      }
+    }
+
+    function close(restore = false) {
+      if (!opener) return;
+      const button = opener;
+      opener = null;
+      operation++;
+      panel.hidePopover();
+      hide.querySelector("button").disabled = true;
+      button.setAttribute("aria-expanded", "false");
+      document.body.append(panel);
+      if (restore) button.focus({ preventScroll: true });
+    }
+
+    function place() {
+      if (!opener) return;
+      const box = opener.getBoundingClientRect();
+      const view = window.visualViewport;
+      const left = (view?.offsetLeft ?? 0) + 8;
+      const top = (view?.offsetTop ?? 0) + 8;
+      const width = (view?.width ?? root.clientWidth) - 16;
+      const height = (view?.height ?? root.clientHeight) - 16;
+      const bottom = top + height;
+      if (!box.width || box.bottom < top || box.top > bottom) return close();
+      panel.style.maxWidth = width + "px";
+      panel.style.maxHeight = height + "px";
+      const x = box.left + box.width / 2 > left + width / 2 ? box.right - panel.offsetWidth : box.left;
+      const below = bottom - box.bottom;
+      const y = below >= panel.offsetHeight + 4 || below >= box.top - top
+        ? box.bottom + 4 : box.top - panel.offsetHeight - 4;
+      panel.style.left = Math.max(left, Math.min(x, left + width - panel.offsetWidth)) + "px";
+      panel.style.top = Math.max(top, Math.min(y, bottom - panel.offsetHeight)) + "px";
+    }
+
+    function open(button) {
+      if (opener === button) return close(true);
+      close();
+      sectionTip?.close();
+      opener = button;
+      const label = button.closest(".fleet-label");
+      const host = label.querySelector(".hostname");
+      panel.querySelector("strong").textContent = host.textContent;
+      for (const link of panel.querySelectorAll("[data-open]")) {
+        link.href = host.href;
+        link.hash = link.dataset.open;
+        link.hidden = link.dataset.open === "services" && !label.hasAttribute("data-has-services");
+      }
+      for (const copy of panel.querySelectorAll("[data-copy]")) {
+        const key = copy.dataset.copy;
+        copy.value = key === "link" ? host.href : label.dataset[key] || "";
+        copy.hidden = !copy.value;
+        if (key !== "link") copy.querySelector("span").textContent = copy.value;
+      }
+      hide.hidden = !button.dataset.hide;
+      hide.querySelector("button").disabled = hide.hidden;
+      hide.querySelector("button").value = button.dataset.hide || "";
+      feedback.textContent = "";
+      manual.hidden = true;
+      button.setAttribute("aria-expanded", "true");
+      button.after(panel);
+      panel.showPopover();
+      panel.scrollTop = 0;
+      place();
+      panel.querySelector("a").focus({ preventScroll: true });
+    }
+
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest?.(".host-more");
+      if (button) open(button);
+    });
+    function outside(event) {
+      if (opener && !opener.contains(event.target) && !panel.contains(event.target)) close();
+    }
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", (event) => {
+      if (!opener || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+        return;
+      }
+      if (!panel.contains(event.target)) return;
+      const items = [...panel.querySelectorAll("a,button")].filter((item) => item.getClientRects().length);
+      const index = items.indexOf(event.target);
+      const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+      if (typeof next !== "number") return;
+      event.preventDefault();
+      items[(next + items.length) % items.length].focus();
+    });
+    panel.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-copy]");
+      if (!button) return;
+      const id = ++operation;
+      feedback.textContent = "";
+      try {
+        await navigator.clipboard.writeText(button.value);
+        if (id !== operation) return;
+        manual.hidden = true;
+        feedback.textContent = "Copied";
+        setTimeout(() => { if (id === operation) feedback.textContent = ""; }, 1800);
+      } catch {
+        if (id !== operation) return;
+        feedback.textContent = "Copy manually";
+        manual.textContent = button.value;
+        manual.hidden = false;
+        place();
+        manual.scrollIntoView({ block: "nearest" });
+      }
+    });
+    window.addEventListener("resize", place);
+    window.visualViewport?.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    bind();
+    return { bind, active: () => Boolean(opener) };
+  }
+
   function initReleaseHistory() {
     const opener = document.querySelector('[aria-controls="release-history"]');
     const dialog = document.getElementById("release-history");
@@ -321,7 +465,7 @@
   // (PHAROS-367). The page is fetched in the background and its content is
   // swapped around the host controls, which are never replaced: the query,
   // focus and caret stay. Open disclosures and scroll places carry over.
-  function liveFleet(track, holds) {
+  function liveFleet(track, holds, actions) {
     const content = document.querySelector(".main-in");
     const controls = content?.querySelector("form#hosts");
     const input = controls?.querySelector("[data-host-search]");
@@ -384,7 +528,8 @@
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
-      document.activeElement === input || input.value.trim() !== "" || choice !== null ||
+      document.activeElement === input || document.activeElement?.matches(".host-more") ||
+      input.value.trim() !== "" || choice !== null ||
       Boolean(content.querySelector("details[open]"));
     const selecting = () => {
       const selection = document.getSelection();
@@ -529,6 +674,7 @@
       // Bind the new content before anything that could stop half way.
       localTimes(content);
       initSectionTips();
+      actions?.bind();
       track(drawnAt);
 
       for (const details of content.querySelectorAll("details")) {
@@ -614,6 +760,7 @@
     showTheme();
     initReleaseHistory();
     const track = initHostDash();
+    const actions = hostActions();
     for (const button of document.querySelectorAll("[data-set-theme]")) {
       button.addEventListener("click", () => {
         root.dataset.theme = button.dataset.setTheme;
@@ -663,15 +810,17 @@
     }
 
     const busy = () =>
+      actions?.active() ||
       document.activeElement?.matches("input, select") ||
       document.querySelector("[data-service-search]")?.value ||
       document.querySelector("details[open], dialog[open]") ||
       side?.classList.contains("open");
     // Anything else that holds a full reload holds this refresh too.
     const live = liveFleet(track, () =>
+      actions?.active() ||
       (document.activeElement?.matches("input, select") &&
         !document.activeElement.matches("[data-host-search]")) ||
-      side?.classList.contains("open"));
+      side?.classList.contains("open"), actions);
     setInterval(() => {
       if (document.visibilityState !== "visible") return;
       if (live?.wanted()) {

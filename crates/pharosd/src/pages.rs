@@ -776,13 +776,60 @@ fn host_label(base: &PublicBasePath, row: &HostRow) -> String {
 
 fn fleet_label(base: &PublicBasePath, view: &FleetView, row: &HostRow) -> String {
     let label = host_label(base, row);
-    if view.hidden.is_none() {
-        return label;
+    // Without scripting, Hide stays one deliberate disclosure away. Its
+    // submitter is also the authority for whether the enhanced menu offers it.
+    let fallback = if view.hidden.is_some() {
+        format!(
+            r#"<details class="host-fallback"><summary aria-label="Actions for {name}">⋯</summary><button class="hide-host" form="visibility" type="submit" name="hide" value="{name}" aria-label="Hide {name}">Hide</button></details>"#,
+            name = e(&row.name)
+        )
+    } else {
+        String::new()
+    };
+    let mut attrs = String::new();
+    if hostdash::configured(row) {
+        attrs.push_str(" data-has-services");
     }
+    if let Some(host) = &row.declared {
+        for (kind, address) in [
+            ("tailnet", host.tailnet.ip.as_deref()),
+            ("lan", host.lan.as_deref()),
+            ("public", host.public.as_deref()),
+        ] {
+            if let Some(ip) = address.filter(|ip| ip.parse::<std::net::IpAddr>().is_ok()) {
+                let _ = write!(attrs, r#" data-{kind}="{}""#, e(ip));
+            }
+        }
+    }
+    format!(r#"<div class="fleet-label"{attrs}>{label}{fallback}</div>"#)
+}
+
+// One panel for both responsive layouts and every host. No menu markup in
+// the sticky table cells, and no repeated copies of the action icons.
+fn host_actions() -> String {
     format!(
-        r#"<span class="fleet-label">{label}<button class="hide-host" form="visibility" type="submit" name="hide" value="{name}" aria-label="Hide {name}" title="Hide {name} from Fleet">{}</button></span>"#,
-        icon("eye-off", "i16"),
-        name = e(&row.name)
+        r#"<template id="host-action-template">
+<button type="button" class="host-more" aria-expanded="false" aria-controls="host-actions">{more}</button>
+<div id="host-actions" class="host-actions" role="group" popover="manual" aria-labelledby="host-action-name">
+<div class="action-heading"><strong id="host-action-name"></strong><span role="status"></span></div>
+<a data-open="">{server}Open host</a>
+<a data-open="services">{services}Services</a>
+<a data-open="watched">{security}Watched CVEs</a>
+<hr>
+<button type="button" data-copy="link">{link}Copy host link</button>
+<button type="button" data-copy="tailnet">{copy}Copy tailnet IP<span></span></button>
+<button type="button" data-copy="lan">{copy}Copy LAN IP<span></span></button>
+<button type="button" data-copy="public">{copy}Copy public IP<span></span></button>
+<div data-hide-action hidden><hr><button disabled type="submit" form="visibility" name="hide">{hide}Hide from Fleet</button></div>
+<code hidden></code>
+</div></template>"#,
+        more = icon("more", ""),
+        server = icon("server", "i16"),
+        services = icon("grid", "i16"),
+        security = icon("group-security", "i16"),
+        link = icon("link", "i16"),
+        copy = icon("copy", "i16"),
+        hide = icon("eye-off", "i16")
     )
 }
 
@@ -1741,7 +1788,8 @@ fn fleet_html(
         String::new()
     };
     let main = format!(
-        "{head}{notice}{metrics}{coverage}{watchlist}{tools}{preferences}{groups}{no_hosts}{hidden}{handled}{legend}",
+        "{head}{notice}{metrics}{coverage}{watchlist}{tools}{preferences}{groups}{no_hosts}{hidden}{handled}{legend}{actions}",
+        actions = host_actions(),
         hidden = hidden_hosts(base, view, &query.q, selected),
         head = header(
             base,
@@ -3085,6 +3133,12 @@ mod tests {
         };
         assert_eq!(fleet_counts(&view).affected, 1);
         assert!(!fleet_page(&view).contains("hide-host"));
+        view.hidden = Some(Default::default());
+        let html = render_fleet(&base, Some(&user), &view, &FleetQuery::default());
+        assert_eq!(html.matches(r#"id="host-action-template""#).count(), 1);
+        // Both layouts offer a real form submitter even without JavaScript.
+        assert_eq!(html.matches(r#"aria-label="Actions for ares""#).count(), 2);
+        assert_eq!(html.matches(r#"name="hide" value="ares""#).count(), 2);
         view.hidden = Some(["ares".to_string(), "zeus".to_string()].into());
         assert_eq!(fleet_counts(&view).affected, 0);
         assert_eq!(fleet_counts(&view).unknown, 0);
