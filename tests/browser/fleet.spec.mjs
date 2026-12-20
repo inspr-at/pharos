@@ -538,6 +538,51 @@ test.describe("fleet page", () => {
     await trigger.click();
   }
 
+  for (const [width, height] of [[390, 150], [390, 200], [390, 240], [1440, 150], [1440, 200]]) {
+    test(`centred host menu keeps each focused action visible at ${width}x${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const { more, panel } = await hideableHostActions(page);
+      await openCenteredHostMenu(more);
+      const trigger = await more.boundingBox();
+      const menu = await panel.boundingBox();
+      expect(Math.abs(trigger.y + trigger.height / 2 - height / 2)).toBeLessThan(2);
+      expect(menu.y + menu.height <= trigger.y - 4 || menu.y >= trigger.y + trigger.height + 4).toBe(true);
+      await expect(panel).toBeInViewport({ ratio: 1 });
+
+      async function expectVisibleFocus(control) {
+        await expect(control).toBeFocused();
+        const { inside, hit } = await control.evaluate((item) => {
+          const panel = item.closest("#host-actions");
+          const bounds = panel.getBoundingClientRect();
+          const left = bounds.left + panel.clientLeft;
+          const top = bounds.top + panel.clientTop;
+          const box = item.getBoundingClientRect();
+          return {
+            inside: box.left >= left && box.right <= left + panel.clientWidth &&
+              box.top >= top && box.bottom <= top + panel.clientHeight,
+            hit: document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === item,
+          };
+        });
+        expect(inside).toBe(true);
+        expect(hit).toBe(true);
+      }
+
+      const actions = await panel.locator("a:visible,button:visible").all();
+      await expect(actions[0]).toHaveText("Open host");
+      for (const [index, action] of actions.entries()) {
+        if (index) await page.keyboard.press("ArrowDown");
+        await expectVisibleFocus(action);
+      }
+      await panel.evaluate((node) => { node.scrollTop = 0; });
+      await page.keyboard.press("End");
+      await expectVisibleFocus(actions.at(-1));
+      await page.keyboard.press("ArrowUp");
+      await expect(panel.locator("[data-copy=lan]")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expectVisibleFocus(panel.getByLabel("Copy manually"));
+    });
+  }
+
   test("resizing within one layout keeps the menu open and the same action focused", async ({ page }) => {
     await page.goto("/");
     await openCenteredHostMenu(page.getByRole("button", { name: "Actions for demeter" }));

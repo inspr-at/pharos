@@ -240,6 +240,7 @@
     const source = template.content.querySelector(".host-more");
     const panel = template.content.querySelector("#host-actions").cloneNode(true);
     document.body.append(panel);
+    const firstAction = panel.querySelector("a");
     const feedback = panel.querySelector("[role=status]");
     const manual = panel.querySelector("input");
     const hide = panel.querySelector("[data-hide-action]");
@@ -276,34 +277,43 @@
       if (restore) button.focus();
     }
 
+    function revealFocus() {
+      const item = document.activeElement;
+      if (panel.contains(item)) item.scrollIntoView({ block: "nearest", container: "nearest" });
+    }
+
     function place(resizing = false) {
       if (!opener) return;
       const box = opener.getBoundingClientRect();
       if (!box.width) return;
       const view = window.visualViewport;
-      const left = (view?.offsetLeft ?? 0) + 8;
-      const top = (view?.offsetTop ?? 0) + 8;
-      const width = (view?.width ?? root.clientWidth) - 16;
-      const height = (view?.height ?? root.clientHeight) - 16;
+      const margin = 8;
+      const left = (view?.offsetLeft ?? 0) + margin;
+      const top = (view?.offsetTop ?? 0) + margin;
+      const width = (view?.width ?? root.clientWidth) - 2 * margin;
+      const height = (view?.height ?? root.clientHeight) - 2 * margin;
       const bottom = top + height;
       if (!resizing && (box.bottom < top || box.top > bottom)) return close();
       panel.style.maxWidth = width + "px";
       // Measure the full content even if the previous placement made it scroll.
-      const fullHeight = panel.scrollHeight + panel.offsetHeight - panel.clientHeight;
+      const border = panel.offsetHeight - panel.clientHeight;
+      const fullHeight = panel.scrollHeight + border;
+      const minimum = firstAction.offsetHeight + manual.parentElement.offsetHeight + border;
       const below = bottom - box.bottom - 4;
       const above = box.top - top - 4;
+      // When the whole menu won't fit below, take the roomier side. Give up
+      // the outer margin if needed for one action and the feedback row.
       const useBelow = below >= fullHeight || below >= above;
       const available = Math.min(height, useBelow ? below : above);
-      panel.style.maxHeight = Math.max(0, available) + "px";
+      const extra = Math.min(margin, Math.max(0, minimum - available));
+      panel.style.maxHeight = Math.max(0, available + extra) + "px";
       const size = panel.getBoundingClientRect();
       const x = box.left + box.width / 2 > left + width / 2 ? box.right - size.width : box.left;
       // A resize can leave the trigger outside the viewport. Clamp its edge only.
       const y = useBelow ? Math.max(top, box.bottom + 4) : Math.min(bottom, box.top - 4) - size.height;
       panel.style.left = Math.max(left, Math.min(x, left + width - size.width)) + "px";
       panel.style.top = y + "px";
-      if (resizing && panel.contains(document.activeElement)) {
-        document.activeElement.scrollIntoView({ block: "nearest" });
-      }
+      if (resizing) revealFocus();
       // A scroll that brought the trigger into view can arrive after opening or resizing.
       lastScrollX = window.scrollX;
       lastScrollY = window.scrollY;
@@ -338,7 +348,7 @@
       panel.showPopover();
       panel.scrollTop = 0;
       place();
-      panel.querySelector("a").focus({ preventScroll: true });
+      firstAction.focus({ preventScroll: true });
     }
 
     document.addEventListener("click", (event) => {
@@ -350,6 +360,7 @@
     }
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside);
+    panel.addEventListener("focusin", revealFocus);
     document.addEventListener("keydown", (event) => {
       if (!opener || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key === "Escape") {
@@ -364,8 +375,9 @@
       if (typeof next !== "number") return;
       event.preventDefault();
       const item = items[(next + items.length) % items.length];
+      // Home or End can target the current item after the panel was scrolled.
+      if (item === event.target) return revealFocus();
       item.focus({ preventScroll: true });
-      item.scrollIntoView({ block: "nearest" });
     });
     panel.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-copy]");

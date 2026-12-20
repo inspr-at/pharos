@@ -443,17 +443,14 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   border-radius:14px; color:var(--ink); background:var(--surface);
   box-shadow:0 12px 36px rgb(3 23 43 / 16%),0 2px 6px rgb(3 23 43 / 8%);
   font:500 14px/20px var(--sans); text-align:left; overflow-y:auto; overscroll-behavior:contain;
-  --manual-height:32px; scroll-padding-bottom:var(--manual-height);
 }
 .host-actions .action-heading {
   padding:5px 10px 4px; color:var(--muted); overflow-wrap:anywhere;
 }
 .host-actions strong { font:600 13px/18px var(--mono); }
 /* Feedback and manual selection share one row so the actions stay put. */
-.host-actions .manual-copy {
-  position:sticky; bottom:0; height:var(--manual-height); background:var(--surface);
-  display:flex; align-items:center;
-}
+.host-actions .manual-copy { height:32px; display:flex; align-items:center; }
+.host-actions [role=status]:empty { visibility:hidden; }
 .host-actions [role=status] {
   color:var(--muted); font:500 12px/18px var(--sans); text-indent:10px;
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
