@@ -200,18 +200,21 @@
       const disclosures = document.querySelectorAll(".host-fallback[open]");
       const previous = focusedHost;
       const old = opener ?? previous ?? disclosures[0]?.querySelector("summary");
-      if (!old || old.getClientRects().length) return place(true);
-      const name = old.closest(".fleet-label")?.dataset.hostName;
+      if (!old) return;
       const other = old.closest(".hlist") ? ".table-scroll" : ".hlist";
-      const selector = old.matches(".hostname") ? ".hostname" : HOST_TRIGGER;
-      const next = [...document.querySelectorAll(`${other} .fleet-label`)]
-        .find((label) => label.dataset.hostName === name)?.querySelector(selector);
-      if (!next?.getClientRects().length) return place(true);
+      // Search can hide this host in both layouts. Check a visible group instead.
+      const layout = document.querySelector(`[data-host-group]:not([hidden]) ${other}`);
+      if (!layout?.getClientRects().length) return place(true);
       focusedHost = null;
       close();
       for (const details of disclosures) details.open = false;
       const active = document.activeElement;
-      if (previous && (!active || active === document.body || active === previous)) next.focus();
+      if (!previous || (active && active !== document.body && active !== previous)) return;
+      const name = old.closest(".fleet-label")?.dataset.hostName;
+      const selector = old.matches(".hostname") ? ".hostname" : HOST_TRIGGER;
+      const next = [...document.querySelectorAll(`${other} .fleet-label`)]
+        .find((label) => label.dataset.hostName === name)?.querySelector(selector);
+      if (next?.getClientRects().length) next.focus();
     }
     window.addEventListener("resize", resize);
     window.visualViewport?.addEventListener("resize", resize);
@@ -271,6 +274,9 @@
         ? box.bottom + 4 : box.top - panel.offsetHeight - 4;
       panel.style.left = Math.max(left, Math.min(x, left + width - panel.offsetWidth)) + "px";
       panel.style.top = Math.max(top, Math.min(y, bottom - panel.offsetHeight)) + "px";
+      if (resizing && panel.contains(document.activeElement)) {
+        document.activeElement.scrollIntoView({ block: "nearest" });
+      }
     }
 
     function open(button) {
@@ -327,7 +333,9 @@
       const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
       if (typeof next !== "number") return;
       event.preventDefault();
-      items[(next + items.length) % items.length].focus();
+      const item = items[(next + items.length) % items.length];
+      item.focus({ preventScroll: true });
+      item.scrollIntoView({ block: "nearest" });
     });
     panel.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-copy]");
@@ -351,7 +359,9 @@
         manual.scrollIntoView({ block: "nearest" });
       }
     });
-    window.addEventListener("scroll", () => { if (opener) place(); }, true);
+    window.addEventListener("scroll", (event) => {
+      if (opener && !panel.contains(event.target)) place();
+    }, true);
     bind();
     return { bind, active: () => Boolean(opener) };
   }
@@ -552,7 +562,7 @@
     let failedSince = null;
     let running = false;
     // A selection left on the page holds a swap or reload for two ticks.
-    let selectionHolds = 0;
+    let selectionHold;
     let rounds = 0;
     let swaps = 0;
     const release = (doc) => doc.querySelector("aside.side [data-calendar-display]")?.dataset.canonical ?? "";
@@ -560,21 +570,30 @@
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
-      document.activeElement === input || document.activeElement?.matches(HOST_TRIGGER) ||
+      document.activeElement === input || document.activeElement?.matches(HOST_TRIGGER + ", .fleet-label .hostname") ||
       input.value.trim() !== "" || choice !== null ||
       Boolean(content.querySelector("details[open]"));
-    const selecting = () => {
+    const selectedRange = () => {
       const selection = document.getSelection();
-      if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+      if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
       const within = selection.getRangeAt(0).commonAncestorContainer;
-      return content.contains(within) && !controls.contains(within);
+      if (!content.contains(within) || controls.contains(within)) return null;
+      return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
     };
     // A press, a dialog or anything the caller holds for: try again next
     // minute. Checked again when the page arrives.
     const held = () => {
       if (pressed.size || document.querySelector("dialog[open]") || holds()) return true;
-      if (selectionHolds >= 2 || !selecting()) return false;
-      selectionHolds++;
+      const range = selectedRange();
+      if (!range) {
+        selectionHold = null;
+        return false;
+      }
+      if (range.some((part, i) => part !== selectionHold?.range[i])) {
+        selectionHold = { range, ticks: 0 };
+      }
+      if (selectionHold.ticks >= 2) return false;
+      selectionHold.ticks++;
       return true;
     };
 
@@ -776,7 +795,7 @@
         swap(doc, next, started);
         content.dataset.liveSwaps = String(++swaps);
         failedSince = null;
-        selectionHolds = 0;
+        selectionHold = null;
       } catch {
         stale();
       } finally {
