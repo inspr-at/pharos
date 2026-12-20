@@ -783,12 +783,12 @@ fn host_label(base: &PublicBasePath, row: &HostRow) -> String {
 
 fn fleet_label(base: &PublicBasePath, view: &FleetView, row: &HostRow, layout: &str) -> String {
     let label = host_label(base, row);
+    let name = e(&row.name);
     // Without scripting, Hide stays one deliberate disclosure away. Its
     // submitter is also the authority for whether the enhanced menu offers it.
     let fallback = if view.hidden.is_some() {
         format!(
-            r#"<details class="host-fallback" id="host-fallback-{layout}-{name}"><summary aria-label="Actions for {name}">⋯</summary><button class="hide-host" form="visibility" type="submit" name="hide" value="{name}" aria-label="Hide {name}">Hide</button></details>"#,
-            name = e(&row.name)
+            r#"<details class="host-fallback" id="host-fallback-{layout}-{name}"><summary aria-label="Actions for {name}">⋯</summary><button class="hide-host" form="visibility" type="submit" name="hide" value="{name}" aria-label="Hide {name}">Hide</button></details>"#
         )
     } else {
         String::new()
@@ -808,7 +808,7 @@ fn fleet_label(base: &PublicBasePath, view: &FleetView, row: &HostRow, layout: &
             }
         }
     }
-    format!(r#"<div class="fleet-label"{attrs}>{label}{fallback}</div>"#)
+    format!(r#"<div class="fleet-label" data-host-name="{name}"{attrs}>{label}{fallback}</div>"#)
 }
 
 // One panel for both responsive layouts and every host. No menu markup in

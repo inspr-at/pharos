@@ -187,16 +187,34 @@
     const template = document.getElementById("host-action-template");
     if (!template) return null;
     let opener;
-    let focused;
+    let focusedHost;
     document.addEventListener("focusin", ({ target }) => {
-      focused = target.matches(HOST_TRIGGER) ? target : null;
+      // The open panel sits inside its host's label too.
+      focusedHost = target.closest(".fleet-label") ? target : null;
     });
-    document.addEventListener("focusout", ({ target }) => {
-      // The old layout can lose focus before the resize event reaches us.
-      if (target === focused && target.getClientRects().length) focused = null;
+    document.addEventListener("focusout", () => {
+      // CSS can hide the old layout and blur its control before resize fires.
+      if (!opener && focusedHost?.getClientRects().length) focusedHost = null;
     });
-    window.addEventListener("resize", place);
-    window.visualViewport?.addEventListener("resize", place);
+    function resize() {
+      const disclosures = document.querySelectorAll(".host-fallback[open]");
+      const previous = focusedHost;
+      const old = opener ?? previous ?? disclosures[0]?.querySelector("summary");
+      if (!old || old.getClientRects().length) return place(true);
+      const name = old.closest(".fleet-label")?.dataset.hostName;
+      const other = old.closest(".hlist") ? ".table-scroll" : ".hlist";
+      const selector = old.matches(".hostname") ? ".hostname" : HOST_TRIGGER;
+      const next = [...document.querySelectorAll(`${other} .fleet-label`)]
+        .find((label) => label.dataset.hostName === name)?.querySelector(selector);
+      if (!next?.getClientRects().length) return place(true);
+      focusedHost = null;
+      close();
+      for (const details of disclosures) details.open = false;
+      const active = document.activeElement;
+      if (previous && (!active || active === document.body || active === previous)) next.focus();
+    }
+    window.addEventListener("resize", resize);
+    window.visualViewport?.addEventListener("resize", resize);
     if (!HTMLElement.prototype.showPopover) return null;
     const source = template.content.querySelector(".host-more");
     const panel = template.content.querySelector("#host-actions").cloneNode(true);
@@ -209,7 +227,7 @@
     function bind() {
       for (const label of document.querySelectorAll(".fleet-label")) {
         const button = source.cloneNode(true);
-        const host = label.querySelector(".hostname").textContent;
+        const host = label.dataset.hostName;
         const fallback = label.querySelector(".host-fallback");
         if (fallback) {
           button.dataset.hide = fallback.querySelector("button").value;
@@ -234,27 +252,17 @@
       if (restore) button.focus({ preventScroll: true });
     }
 
-    function place() {
-      const trigger = opener || focused;
-      if (!trigger?.isConnected) return;
-      const box = trigger.getBoundingClientRect();
-      if (!box.width) {
-        // The other layout now owns the visible trigger for this host.
-        const host = trigger.closest("[data-host]").dataset.host;
-        const other = [...document.querySelectorAll(HOST_TRIGGER)].find((node) =>
-          node.closest("[data-host]").dataset.host === host && node.getClientRects().length);
-        close();
-        other?.focus();
-        return;
-      }
+    function place(resizing = false) {
       if (!opener) return;
+      const box = opener.getBoundingClientRect();
+      if (!box.width) return;
       const view = window.visualViewport;
       const left = (view?.offsetLeft ?? 0) + 8;
       const top = (view?.offsetTop ?? 0) + 8;
       const width = (view?.width ?? root.clientWidth) - 16;
       const height = (view?.height ?? root.clientHeight) - 16;
       const bottom = top + height;
-      if (box.bottom < top || box.top > bottom) return close();
+      if (!resizing && (box.bottom < top || box.top > bottom)) return close();
       panel.style.maxWidth = width + "px";
       panel.style.maxHeight = height + "px";
       const x = box.left + box.width / 2 > left + width / 2 ? box.right - panel.offsetWidth : box.left;
@@ -494,14 +502,14 @@
     const controls = content?.querySelector("form#hosts");
     const input = controls?.querySelector("[data-host-search]");
     if (!input) return null;
-    let pressed = false;
-    document.addEventListener("pointerdown", () => { pressed = true; }, true);
+    const pressed = new Set();
+    document.addEventListener("pointerdown", ({ pointerId }) => pressed.add(pointerId), true);
     for (const type of ["pointerup", "pointercancel"]) {
-      document.addEventListener(type, () => { pressed = false; }, true);
+      document.addEventListener(type, ({ pointerId }) => pressed.delete(pointerId), true);
     }
     // A release can be lost when the window loses focus mid-press.
-    window.addEventListener("blur", () => { pressed = false; });
-    document.addEventListener("visibilitychange", () => { pressed = false; });
+    window.addEventListener("blur", () => pressed.clear());
+    document.addEventListener("visibilitychange", () => pressed.clear());
     // Hidden hosts follows the search until the reader opens or closes it;
     // that choice holds even while the card is gone, until the search changes.
     let choice = location.hash === "#hidden-hosts" ? true : null;
@@ -543,7 +551,7 @@
     }, true);
     let failedSince = null;
     let running = false;
-    // A selection left on the page holds the swap a little, not for ever.
+    // A selection left on the page holds a swap or reload for two ticks.
     let selectionHolds = 0;
     let rounds = 0;
     let swaps = 0;
@@ -563,9 +571,12 @@
     };
     // A press, a dialog or anything the caller holds for: try again next
     // minute. Checked again when the page arrives.
-    const held = () =>
-      pressed || Boolean(document.querySelector("dialog[open]")) || holds() ||
-      (selecting() && selectionHolds < 2);
+    const held = () => {
+      if (pressed.size || document.querySelector("dialog[open]") || holds()) return true;
+      if (selectionHolds >= 2 || !selecting()) return false;
+      selectionHolds++;
+      return true;
+    };
 
     const disclosure = (details) => details.id || details.className;
     // Links compare by where they go, however the query was spelled.
@@ -582,7 +593,7 @@
     const identity = (node) => [
       node.tagName,
       node.dataset.place ?? "",
-      node.closest("[data-host]")?.dataset.host.split(" ")[0] ?? "",
+      node.closest("[data-host]")?.querySelector(".fleet-label")?.dataset.hostName ?? "",
       node.closest("details") ? disclosure(node.closest("details")) : "",
       node.getAttribute("class") ?? "",
       target(node),
@@ -761,10 +772,7 @@
           return;
         }
         // The reader may have started something while the page was on its way.
-        if (document.visibilityState !== "visible" || held()) {
-          if (selecting()) selectionHolds++;
-          return;
-        }
+        if (document.visibilityState !== "visible" || held()) return;
         swap(doc, next, started);
         content.dataset.liveSwaps = String(++swaps);
         failedSince = null;
@@ -777,7 +785,7 @@
       }
     };
 
-    return { wanted, held, refresh, pressed: () => pressed, hold: () => { if (selecting()) selectionHolds++; } };
+    return { wanted, held, refresh };
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -846,13 +854,9 @@
         !document.activeElement.matches("[data-host-search]")) ||
       side?.classList.contains("open"), actions);
     setInterval(() => {
-      if (document.visibilityState !== "visible" || live?.pressed()) return;
-      if (live?.wanted()) {
-        if (live.held()) live.hold();
-        else live.refresh();
-      } else if (!busy()) {
-        window.location.reload();
-      }
+      if (document.visibilityState !== "visible" || live?.held()) return;
+      if (live?.wanted()) live.refresh();
+      else if (!busy()) window.location.reload();
     }, REFRESH_MS);
   });
 })();
