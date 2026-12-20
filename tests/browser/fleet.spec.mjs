@@ -350,24 +350,28 @@ test.describe("fleet page", () => {
     await page.goto("/");
     const more = (name) => page.getByRole("button", { name: "Actions for " + name });
     const panel = page.locator("#host-actions");
+    const status = panel.getByRole("status");
     await more("demeter").click();
     await expect(panel.getByText("demeter", { exact: true })).toBeVisible();
+    await expect(status).toHaveText("Open a link or copy a value");
+    await expect(status).toBeVisible();
     await expect(panel.getByRole("link", { name: "Open host" })).toHaveAttribute("href", new URL("/hosts/demeter", page.url()).href);
     await expect(panel.getByRole("link", { name: "Services" })).toHaveAttribute("href", /\/hosts\/demeter#services$/);
     await expect(panel.getByRole("link", { name: "Watched CVEs" })).toHaveAttribute("href", /\/hosts\/demeter#watched$/);
     await expect(panel.getByText("Hide from Fleet")).toBeHidden();
     await panel.getByText("Copy host link").click();
     expect(await page.evaluate(() => window.copied)).toBe(new URL("/hosts/demeter", page.url()).href);
+    await expect(status).toHaveText("Copied host link");
     await panel.getByText("Copy LAN IP").click();
     expect(await page.evaluate(() => window.copied)).toBe("192.0.2.11");
-    await expect(panel.getByRole("status")).toHaveText("Copied");
+    await expect(status).toHaveText("Copied LAN IP");
     await page.keyboard.press("Escape");
     await expect(more("demeter")).toBeFocused();
     await more("nyx").press("Enter");
     await expect(panel.getByText("Copy LAN IP")).toBeHidden();
     await expect(panel.getByText("Copy tailnet IP")).toBeHidden();
     await expect(panel.getByText("Services")).toBeHidden();
-    await expect(panel.getByRole("status")).toBeEmpty();
+    await expect(status).toHaveText("Open a link or copy a value");
     await panel.getByText("Copy host link").click();
     expect(await page.evaluate(() => window.copied)).toBe(new URL("/hosts/nyx", page.url()).href);
     await page.getByLabel("Search hosts").click();
@@ -383,7 +387,7 @@ test.describe("fleet page", () => {
     const selected = () => manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd));
     await more.click();
     await panel.getByText("Copy LAN IP").click();
-    await expect(panel.getByRole("status")).toHaveText("Copy manually");
+    await expect(panel.locator("[role=status]")).toBeEmpty();
     await expect(manual).toHaveAccessibleName("Copy manually");
     await expect(manual).toHaveJSProperty("readOnly", true);
     await expect(manual).toBeFocused();
@@ -408,23 +412,101 @@ test.describe("fleet page", () => {
     await expect(manual).toBeHidden();
   });
 
-  test("a second click on Copy above the trigger cannot hide the host", async ({ page }) => {
-    await page.setViewportSize({ width: page.viewportSize().width, height: 480 });
+  async function hideableHostActions(page) {
     await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
     await refreshedFleet(page, { drawn: (html) => withVisibility(html, "demeter") });
-    let posts = 0;
+    const posts = [];
     await page.route("**/fleet/visibility", (route) => {
-      if (route.request().method() === "POST") posts++;
+      if (route.request().method() === "POST") posts.push(new URLSearchParams(route.request().postData()).get("hide"));
       return route.fulfill({ status: 204 });
     });
     await page.goto("/");
     const more = page.getByRole("button", { name: "Actions for demeter" });
+    return { more, panel: page.locator("#host-actions"), posts };
+  }
+
+  test("double-clicking the centred host trigger cannot hit the shortened panel", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 480 });
+    const { more, panel, posts } = await hideableHostActions(page);
+    await openCenteredHostMenu(more);
+    const trigger = await more.boundingBox();
+    const menu = await panel.boundingBox();
+    expect(Math.abs(trigger.y + trigger.height / 2 - 240)).toBeLessThan(2);
+    expect(menu.y + menu.height <= trigger.y - 4 || menu.y >= trigger.y + trigger.height + 4).toBe(true);
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    expect(await panel.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.dblclick('.fleet-label[data-host-name="demeter"] .host-more:visible');
+    await expect(panel).toBeHidden();
+    expect(posts).toEqual([]);
+  });
+
+  async function placeTriggerNearBottom(more) {
     await more.evaluate((button) => {
       button.scrollIntoView({ block: "end" });
       window.scrollBy(0, 12);
     });
+  }
+
+  test("at 150px high the menu clears its trigger and Hide is reachable by keyboard and scrolling", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 150 });
+    const { more, panel, posts } = await hideableHostActions(page);
+    await placeTriggerNearBottom(more);
     await more.click();
-    const panel = page.locator("#host-actions");
+    const trigger = await more.boundingBox();
+    const menu = await panel.boundingBox();
+    await expect(more).toBeInViewport({ ratio: 1 });
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    expect(menu.y + menu.height).toBeLessThanOrEqual(trigger.y - 4);
+    const hide = panel.getByRole("button", { name: "Hide from Fleet" });
+    await expect(hide).not.toBeInViewport();
+    await page.keyboard.press("End");
+    await expect(hide).toBeFocused();
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    expect(await panel.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press("Home");
+    await expect(hide).not.toBeInViewport();
+    await panel.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await hide.click();
+    await expect.poll(() => posts).toEqual(["demeter"]);
+  });
+
+  test("double-clicking each Copy above the trigger selects its own value without moving any action", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 560 });
+    const { more, panel, posts } = await hideableHostActions(page);
+    await more.evaluate((button) => {
+      button.closest(".fleet-label").dataset.public = "203.0.113.1";
+    });
+    await placeTriggerNearBottom(more);
+    const manual = panel.locator("input");
+    const boxes = () => panel.locator("a:visible,button:visible").evaluateAll((items) =>
+      items.map((item) => item.getBoundingClientRect().toJSON()));
+    for (const [key, value] of [
+      ["link", new URL("/hosts/demeter", page.url()).href],
+      ["tailnet", "192.0.2.10"], ["lan", "192.0.2.11"], ["public", "203.0.113.1"],
+    ]) {
+      await more.click();
+      await expect(manual).toBeHidden();
+      await expect(panel.getByText("Hide from Fleet")).toBeEnabled();
+      const menu = await panel.boundingBox();
+      expect(menu.y + menu.height).toBeLessThan((await more.boundingBox()).y);
+      const before = await boxes();
+      await panel.locator(`[data-copy="${key}"]`).dblclick();
+      await expect(manual).toBeFocused();
+      expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe(value);
+      expect(await panel.boundingBox()).toEqual(menu);
+      expect(await boxes()).toEqual(before);
+      expect(posts).toEqual([]);
+      await page.keyboard.press("Escape");
+    }
+  });
+
+  test("a second click on Copy above the trigger cannot hide the host", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 480 });
+    const { more, panel, posts } = await hideableHostActions(page);
+    await placeTriggerNearBottom(more);
+    await more.click();
     await expect(panel.getByText("Hide from Fleet")).toBeEnabled();
     const menu = await panel.boundingBox();
     expect(menu.y + menu.height).toBeLessThan((await more.boundingBox()).y);
@@ -435,7 +517,17 @@ test.describe("fleet page", () => {
     await expect(panel.locator("input")).toBeVisible();
     await page.mouse.click(x, y);
     await expect(hostRow(page, "demeter")).toBeVisible();
-    expect(posts).toBe(0);
+    expect(posts).toEqual([]);
+  });
+
+  test("keyboard activation can hide a host immediately after opening the panel", async ({ page }) => {
+    const { more, panel, posts } = await hideableHostActions(page);
+    await more.press("Enter");
+    const count = await panel.locator("a:visible,button:visible").count();
+    for (let i = 1; i < count; i++) await page.keyboard.press("ArrowDown");
+    await expect(panel.getByText("Hide from Fleet")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => posts).toEqual(["demeter"]);
   });
 
   async function openCenteredHostMenu(trigger) {
@@ -479,11 +571,7 @@ test.describe("fleet page", () => {
   });
 
   test("a shortened host menu keeps Hide and manual copy in view and restores focus on Escape", async ({ page }) => {
-    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
-    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "demeter") });
-    await page.goto("/");
-    const more = page.getByRole("button", { name: "Actions for demeter" });
-    const panel = page.locator("#host-actions");
+    const { more, panel } = await hideableHostActions(page);
     const hide = panel.getByText("Hide from Fleet");
     await openCenteredHostMenu(more);
     const { width } = page.viewportSize();
@@ -548,12 +636,14 @@ test.describe("fleet page", () => {
     await more.click();
     await page.keyboard.press("Escape");
     await expect(more).toBeFocused();
-    await page.evaluate(() => window.scrollTo(0, 100));
+    // At the top, Chromium's native scroll anchoring leaves scrollY unchanged on resize.
+    await page.evaluate(() => window.scrollTo(0, 0));
     await expect(more).not.toBeInViewport();
-    const y = await page.evaluate(() => window.scrollY);
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
     await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 400 });
     await expect(more).toBeFocused();
-    expect(Math.abs(await page.evaluate(() => window.scrollY) - y)).toBeLessThanOrEqual(3);
+    await expect(more).not.toBeInViewport();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
   });
 
   test("the minute tick waits for every touch to end before the host trigger takes focus", async ({ page }) => {

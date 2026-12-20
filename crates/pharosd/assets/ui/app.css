@@ -442,16 +442,24 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
   position:fixed; inset:auto; margin:0; width:256px; padding:6px; border:1px solid var(--ring);
   border-radius:14px; color:var(--ink); background:var(--surface);
   box-shadow:0 12px 36px rgb(3 23 43 / 16%),0 2px 6px rgb(3 23 43 / 8%);
-  font:500 14px/20px var(--sans); text-align:left; overflow:auto; overscroll-behavior:contain;
+  font:500 14px/20px var(--sans); text-align:left; overflow-y:auto; overscroll-behavior:contain;
+  --manual-height:32px; scroll-padding-bottom:var(--manual-height);
 }
 .host-actions .action-heading {
-  display:flex; align-items:center; justify-content:space-between; gap:6px;
   padding:5px 10px 4px; color:var(--muted); overflow-wrap:anywhere;
 }
 .host-actions strong { font:600 13px/18px var(--mono); }
-.host-actions [role=status] { font:600 12px/18px var(--sans); color:var(--ok); }
+/* Feedback and manual selection share one row so the actions stay put. */
+.host-actions .manual-copy {
+  position:sticky; bottom:0; height:var(--manual-height); background:var(--surface);
+  display:flex; align-items:center;
+}
+.host-actions [role=status] {
+  color:var(--muted); font:500 12px/18px var(--sans); text-indent:10px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
 .host-actions input {
-  width:100%; padding:6px 10px; font:12px/18px var(--mono);
+  display:block; width:100%; height:100%; padding:6px 10px; font:12px/18px var(--mono);
   border:1px solid var(--line-2); border-radius:7px; background:var(--surface); color:var(--ink-2);
 }
 .host-actions hr { border:0; border-top:1px solid var(--line); margin:5px 8px; }

@@ -818,7 +818,7 @@ fn host_actions() -> String {
         r#"<template id="host-action-template">
 <button type="button" class="host-more" aria-expanded="false" aria-controls="host-actions">{more}</button>
 <div id="host-actions" class="host-actions" role="group" popover="manual" aria-labelledby="host-action-name">
-<div class="action-heading"><strong id="host-action-name"></strong><span role="status"></span></div>
+<div class="action-heading"><strong id="host-action-name"></strong></div>
 <a data-open="">{server}Open host</a>
 <a data-open="services">{services}Services</a>
 <a data-open="watched">{security}Watched CVEs</a>
@@ -827,7 +827,7 @@ fn host_actions() -> String {
 <button type="button" data-copy="tailnet">{copy}Copy tailnet IP<span></span></button>
 <button type="button" data-copy="lan">{copy}Copy LAN IP<span></span></button>
 <button type="button" data-copy="public">{copy}Copy public IP<span></span></button>
-<input type="text" aria-label="Copy manually" readonly hidden>
+<div class="manual-copy"><span role="status"></span><input type="text" aria-label="Copy manually" readonly hidden></div>
 <div data-hide-action hidden><hr><button disabled type="submit" form="visibility" name="hide">{hide}Hide from Fleet</button></div>
 </div></template>"#,
         more = icon("more", ""),

@@ -243,6 +243,7 @@
     const feedback = panel.querySelector("[role=status]");
     const manual = panel.querySelector("input");
     const hide = panel.querySelector("[data-hide-action]");
+    const copyLabels = { link: "host link", tailnet: "tailnet IP", lan: "LAN IP", public: "public IP" };
     let operation = 0;
     let lastScrollX;
     let lastScrollY;
@@ -287,13 +288,19 @@
       const bottom = top + height;
       if (!resizing && (box.bottom < top || box.top > bottom)) return close();
       panel.style.maxWidth = width + "px";
-      panel.style.maxHeight = height + "px";
-      const x = box.left + box.width / 2 > left + width / 2 ? box.right - panel.offsetWidth : box.left;
-      const below = bottom - box.bottom;
-      const y = below >= panel.offsetHeight + 4 || below >= box.top - top
-        ? box.bottom + 4 : box.top - panel.offsetHeight - 4;
-      panel.style.left = Math.max(left, Math.min(x, left + width - panel.offsetWidth)) + "px";
-      panel.style.top = Math.max(top, Math.min(y, bottom - panel.offsetHeight)) + "px";
+      // Measure the full content even if the previous placement made it scroll.
+      const fullHeight = panel.scrollHeight + panel.offsetHeight - panel.clientHeight;
+      const below = bottom - box.bottom - 4;
+      const above = box.top - top - 4;
+      const useBelow = below >= fullHeight || below >= above;
+      const available = Math.min(height, useBelow ? below : above);
+      panel.style.maxHeight = Math.max(0, available) + "px";
+      const size = panel.getBoundingClientRect();
+      const x = box.left + box.width / 2 > left + width / 2 ? box.right - size.width : box.left;
+      // A resize can leave the trigger outside the viewport. Clamp its edge only.
+      const y = useBelow ? Math.max(top, box.bottom + 4) : Math.min(bottom, box.top - 4) - size.height;
+      panel.style.left = Math.max(left, Math.min(x, left + width - size.width)) + "px";
+      panel.style.top = y + "px";
       if (resizing && panel.contains(document.activeElement)) {
         document.activeElement.scrollIntoView({ block: "nearest" });
       }
@@ -324,7 +331,7 @@
       hide.hidden = !button.dataset.hide;
       hide.querySelector("button").disabled = hide.hidden;
       hide.querySelector("button").value = button.dataset.hide || "";
-      feedback.textContent = "";
+      feedback.textContent = "Open a link or copy a value";
       manual.hidden = true;
       button.setAttribute("aria-expanded", "true");
       button.after(panel);
@@ -364,22 +371,19 @@
       const button = event.target.closest("[data-copy]");
       if (!button) return;
       const id = ++operation;
-      feedback.textContent = "";
       try {
         await navigator.clipboard.writeText(button.value);
         if (id !== operation) return;
         manual.hidden = true;
-        feedback.textContent = "Copied";
-        setTimeout(() => { if (id === operation) feedback.textContent = ""; }, 1800);
+        feedback.textContent = "Copied " + copyLabels[button.dataset.copy];
       } catch {
         if (id !== operation) return;
-        feedback.textContent = "Copy manually";
+        // Focusing the labelled field already announces how to copy.
+        feedback.textContent = "";
         manual.value = button.value;
         manual.hidden = false;
-        place(true);
         manual.focus({ preventScroll: true });
         manual.select();
-        manual.scrollIntoView({ block: "nearest" });
       }
     });
     window.addEventListener("scroll", (event) => {
