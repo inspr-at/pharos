@@ -246,6 +246,7 @@
     const hide = panel.querySelector("[data-hide-action]");
     const copyLabels = { link: "host link", tailnet: "tailnet IP", lan: "LAN IP", public: "public IP" };
     let operation = 0;
+    let failedCopy = null;
     let pointerCopyScrollTop = null;
     let lastScrollX;
     let lastScrollY;
@@ -266,12 +267,22 @@
       }
     }
 
+    function restoreCopyLabel() {
+      if (!failedCopy) return;
+      const { button, contents } = failedCopy;
+      button.replaceChildren(...contents);
+      button.style.height = "";
+      delete button.dataset.copyFailed;
+      failedCopy = null;
+    }
+
     function close(restore = false) {
       if (!opener) return;
       const button = opener;
       opener = null;
       operation++;
       panel.hidePopover();
+      restoreCopyLabel();
       hide.querySelector("button").disabled = true;
       button.setAttribute("aria-expanded", "false");
       document.body.append(panel);
@@ -342,6 +353,7 @@
       hide.hidden = !button.dataset.hide;
       hide.querySelector("button").disabled = hide.hidden;
       hide.querySelector("button").value = button.dataset.hide || "";
+      feedback.classList.remove("sr");
       feedback.textContent = "Open a link or copy a value";
       manual.hidden = true;
       button.setAttribute("aria-expanded", "true");
@@ -385,25 +397,34 @@
       item.focus({ preventScroll: true });
     });
     panel.addEventListener("click", async (event) => {
-      const button = event.target.closest("[data-copy]");
+      const button = event.target.closest("a,button");
       if (!button) return;
+      restoreCopyLabel();
       const id = ++operation;
+      if (!button.matches("[data-copy]")) return;
       try {
         await navigator.clipboard.writeText(button.value);
         if (id !== operation) return;
         manual.hidden = true;
+        feedback.classList.remove("sr");
         feedback.textContent = "Copied " + copyLabels[button.dataset.copy];
       } catch {
         if (id !== operation) return;
         // Keyboard clicks have detail 0 and should reveal the field.
         if (event.detail > 0) pointerCopyScrollTop = panel.scrollTop;
-        // Focusing the labelled field already announces how to copy.
-        feedback.textContent = "";
+        // Leave the full row to the field and announce a double-click failure only once.
+        feedback.classList.add("sr");
+        if (event.detail < 2 || manual.hidden) feedback.textContent = "Copy failed";
         manual.value = button.value;
         manual.hidden = false;
         manual.focus({ preventScroll: true });
         manual.select();
         if (pointerCopyScrollTop !== null) {
+          // The field can be clipped. Preserve the target even if its IP wrapped.
+          failedCopy = { button, contents: [...button.childNodes] };
+          button.style.height = button.getBoundingClientRect().height + "px";
+          button.dataset.copyFailed = "";
+          button.textContent = "Copy failed — select below";
           panel.scrollTop = pointerCopyScrollTop;
           pointerCopyScrollTop = null;
         }

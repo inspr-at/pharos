@@ -387,7 +387,7 @@ test.describe("fleet page", () => {
     const selected = () => manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd));
     await more.click();
     await panel.getByText("Copy LAN IP").click();
-    await expect(panel.locator("[role=status]")).toBeEmpty();
+    await expect(panel.getByRole("status")).toHaveText("Copy failed");
     await expect(manual).toHaveAccessibleName("Copy manually");
     await expect(manual).toHaveJSProperty("readOnly", true);
     await expect(manual).toBeFocused();
@@ -502,35 +502,48 @@ test.describe("fleet page", () => {
     }
   });
 
-  for (const [width, height] of [[1440, 576], [1440, 600], [390, 640]]) {
+  for (const [width, height] of [[1440, 576], [1440, 600], [390, 576], [390, 600], [390, 640]]) {
   test(`double-clicking Copy at fixed coordinates keeps a clipped host menu still at ${width}x${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     const { more, panel, posts } = await hideableHostActions(page);
     const manual = panel.locator("input");
+    const layout = () => panel.evaluate((node) => ({
+      scrollTop: node.scrollTop,
+      boxes: [...node.querySelectorAll("a,button")].map((item) => item.getBoundingClientRect().toJSON()),
+    }));
     for (const [key, value] of [
       ["tailnet", "192.0.2.10"], ["lan", "192.0.2.11"],
       ["link", new URL("/hosts/demeter", page.url()).href],
+      ["public", "203.0.113.1"],
     ]) {
+      if (key === "public") await more.evaluate((button) => {
+        button.closest(".fleet-label").dataset.public = "203.0.113.1";
+      });
       await openCenteredHostMenu(more);
       const trigger = await more.boundingBox();
       expect(Math.abs(trigger.y + trigger.height / 2 - height / 2)).toBeLessThan(2);
       expect(await panel.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
       const copy = panel.locator(`[data-copy="${key}"]`);
-      const menu = await panel.boundingBox();
-      let box = await copy.boundingBox();
-      // The larger touch targets can put the last button's centre outside the panel.
-      if (box.y + box.height / 2 >= menu.y + menu.height) {
-        await copy.evaluate((button) => button.scrollIntoView({ block: "nearest", container: "nearest" }));
-        box = await copy.boundingBox();
-      }
-      const before = await panel.evaluate((node) => node.scrollTop);
+      // Bring the whole target into view before fixing the pointer coordinates.
+      await copy.evaluate((button) => button.scrollIntoView({ block: "nearest", container: "nearest" }));
+      const box = await copy.boundingBox();
+      const before = await layout();
       await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(copy).toHaveAttribute("data-copy-failed", "");
+      await expect(copy).toHaveText("Copy failed — select below");
+      await expect(copy).toBeInViewport({ ratio: 1 });
+      expect(await copy.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === button;
+      })).toBe(true);
+      await expect(panel.getByRole("status")).toHaveText("Copy failed");
       await expect(manual).toBeFocused();
       await expect(manual).toHaveValue(value);
       expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe(value);
-      expect(await panel.evaluate((node) => node.scrollTop)).toBe(before);
+      expect(await layout()).toEqual(before);
       expect(posts).toEqual([]);
       await page.keyboard.press("Escape");
+      await expect(copy).not.toHaveAttribute("data-copy-failed");
     }
   });
   }

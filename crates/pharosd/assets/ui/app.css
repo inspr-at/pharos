@@ -472,6 +472,9 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 .host-actions [data-copy] span {
   color:var(--muted); font:12px/16px var(--mono); overflow-wrap:anywhere; margin-left:auto;
 }
+.fl .host-actions button[data-copy-failed] {
+  display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--danger);
+}
 @media (pointer:coarse), (max-width:700px) {
   .host-actions {
     padding-block:4px;
