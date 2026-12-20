@@ -2,7 +2,8 @@
 
 ## 261220143148.0.0 - 2026-12-20
 
-- Each host on Fleet has a ⋯ menu: open the host, jump to its services or watched CVEs, copy its link or an available IP address, or choose Hide from Fleet. Hide moved from the eye icon into this menu. Without JavaScript a small fallback still offers Hide. The menu stays put and in view on short screens, survives the minute refresh, and keeps your focus and place; if copying is blocked, the button says so and offers the value to select (PHAROS-369).
+- Each host on Fleet has a ⋯ menu: open the host, jump to its services or the CVEs on its watchlist, copy its link or an available IP address, or hide it from Fleet. Hiding moved from the eye icon into this menu; without JavaScript a small fallback still offers it. The menu stays put and in view on short screens, survives the minute refresh, and keeps your focus and place. If copying is blocked, the menu says so and selects the value for you to copy (PHAROS-369).
+- Release image: Debian snapshot 20261220T060000Z and `libexpat1` pinned to 2.5.0-1+deb12u6 (CVE-2026-113351, CVE-2026-115506, CVE-2026-117610, CVE-2026-118370, CVE-2026-137992, all HIGH), which the image scan reported on the first build of this release (PHAROS-369).
 
 ## 261219051601.0.0 - 2026-12-19
 
