@@ -408,6 +408,36 @@ test.describe("fleet page", () => {
     await expect(manual).toBeHidden();
   });
 
+  test("a second click on Copy above the trigger cannot hide the host", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 480 });
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "demeter") });
+    let posts = 0;
+    await page.route("**/fleet/visibility", (route) => {
+      if (route.request().method() === "POST") posts++;
+      return route.fulfill({ status: 204 });
+    });
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    await more.evaluate((button) => {
+      button.scrollIntoView({ block: "end" });
+      window.scrollBy(0, 12);
+    });
+    await more.click();
+    const panel = page.locator("#host-actions");
+    await expect(panel.getByText("Hide from Fleet")).toBeEnabled();
+    const menu = await panel.boundingBox();
+    expect(menu.y + menu.height).toBeLessThan((await more.boundingBox()).y);
+    const copy = await panel.locator("[data-copy]:visible").last().boundingBox();
+    const x = copy.x + copy.width / 2;
+    const y = copy.y + copy.height * 0.75;
+    await page.mouse.click(x, y);
+    await expect(panel.locator("input")).toBeVisible();
+    await page.mouse.click(x, y);
+    await expect(hostRow(page, "demeter")).toBeVisible();
+    expect(posts).toBe(0);
+  });
+
   async function openCenteredHostMenu(trigger) {
     await trigger.evaluate((button) => {
       button.scrollIntoView({ block: "center" });
@@ -509,6 +539,21 @@ test.describe("fleet page", () => {
     await expect(more).toBeFocused();
     await expect(more).toBeInViewport();
     await expect(more).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("after Escape an offscreen host keeps focus without scrolling across layouts", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 400 });
+    await page.goto("/?arrange=name");
+    const more = page.getByRole("button", { name: "Actions for zeus" });
+    await more.click();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await page.evaluate(() => window.scrollTo(0, 100));
+    await expect(more).not.toBeInViewport();
+    const y = await page.evaluate(() => window.scrollY);
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 400 });
+    await expect(more).toBeFocused();
+    expect(Math.abs(await page.evaluate(() => window.scrollY) - y)).toBeLessThanOrEqual(3);
   });
 
   test("the minute tick waits for every touch to end before the host trigger takes focus", async ({ page }) => {

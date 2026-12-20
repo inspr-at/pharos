@@ -189,9 +189,21 @@
     if (!template) return null;
     let opener;
     let focusedHost;
+    let focusInView;
+    function rememberFocusVisibility() {
+      // Once CSS hides the old layout, keep the last measurement from before the switch.
+      const box = focusedHost?.getBoundingClientRect();
+      if (!box?.width) return;
+      const view = window.visualViewport;
+      const top = view?.offsetTop ?? 0;
+      const left = view?.offsetLeft ?? 0;
+      focusInView = box.bottom > top && box.top < top + (view?.height ?? root.clientHeight) &&
+        box.right > left && box.left < left + (view?.width ?? root.clientWidth);
+    }
     document.addEventListener("focusin", ({ target }) => {
       // The open panel sits inside its host's label too.
       focusedHost = target.closest(".fleet-label") ? target : null;
+      rememberFocusVisibility();
     });
     document.addEventListener("focusout", () => {
       // CSS can hide the old layout and blur its control before resize fires.
@@ -205,7 +217,10 @@
       const other = old.closest(".hlist") ? ".table-scroll" : ".hlist";
       // Search can hide this host in both layouts. Check a visible group instead.
       const layout = document.querySelector(`[data-host-group]:not([hidden]) ${other}`);
-      if (!layout?.getClientRects().length) return place(true);
+      if (!layout?.getClientRects().length) {
+        place(true);
+        return rememberFocusVisibility();
+      }
       focusedHost = null;
       close();
       for (const details of disclosures) details.open = false;
@@ -215,8 +230,10 @@
       const selector = old.matches(".hostname") ? ".hostname" : HOST_TRIGGER;
       const next = [...document.querySelectorAll(`${other} .fleet-label`)]
         .find((label) => label.dataset.hostName === name)?.querySelector(selector);
-      if (next?.getClientRects().length) next.focus();
+      if (next?.getClientRects().length) next.focus({ preventScroll: !focusInView });
     }
+    window.addEventListener("scroll", rememberFocusVisibility, true);
+    window.visualViewport?.addEventListener("scroll", rememberFocusVisibility);
     window.addEventListener("resize", resize);
     window.visualViewport?.addEventListener("resize", resize);
     if (!HTMLElement.prototype.showPopover) return null;
