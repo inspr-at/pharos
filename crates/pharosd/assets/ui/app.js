@@ -42,6 +42,7 @@
     const query = input.value.trim().toLowerCase();
     for (const item of document.querySelectorAll("[data-host]")) {
       item.hidden = query !== "" && !item.dataset.host.includes(query);
+      if (item.hidden) item.querySelector(".host-fallback[open]")?.removeAttribute("open");
     }
     for (const group of document.querySelectorAll("[data-host-group]")) {
       group.hidden = !group.querySelector("[data-host]:not([hidden])");
@@ -226,6 +227,8 @@
     const manual = panel.querySelector("input");
     const hide = panel.querySelector("[data-hide-action]");
     let operation = 0;
+    let lastScrollX;
+    let lastScrollY;
 
     function bind() {
       for (const label of document.querySelectorAll(".fleet-label")) {
@@ -252,7 +255,7 @@
       hide.querySelector("button").disabled = true;
       button.setAttribute("aria-expanded", "false");
       document.body.append(panel);
-      if (restore) button.focus({ preventScroll: true });
+      if (restore) button.focus();
     }
 
     function place(resizing = false) {
@@ -277,6 +280,9 @@
       if (resizing && panel.contains(document.activeElement)) {
         document.activeElement.scrollIntoView({ block: "nearest" });
       }
+      // A scroll that brought the trigger into view can arrive after opening or resizing.
+      lastScrollX = window.scrollX;
+      lastScrollY = window.scrollY;
     }
 
     function open(button) {
@@ -353,14 +359,16 @@
         feedback.textContent = "Copy manually";
         manual.value = button.value;
         manual.hidden = false;
-        place();
+        place(true);
         manual.focus({ preventScroll: true });
         manual.select();
         manual.scrollIntoView({ block: "nearest" });
       }
     });
     window.addEventListener("scroll", (event) => {
-      if (opener && !panel.contains(event.target)) place();
+      if (!opener || event.composedPath().includes(panel)) return;
+      if (window.scrollX === lastScrollX && window.scrollY === lastScrollY) return;
+      place();
     }, true);
     bind();
     return { bind, active: () => Boolean(opener) };

@@ -408,9 +408,17 @@ test.describe("fleet page", () => {
     await expect(manual).toBeHidden();
   });
 
+  async function openCenteredHostMenu(trigger) {
+    await trigger.evaluate((button) => {
+      button.scrollIntoView({ block: "center" });
+      return new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    await trigger.click();
+  }
+
   test("resizing within one layout keeps the menu open and the same action focused", async ({ page }) => {
     await page.goto("/");
-    await page.getByRole("button", { name: "Actions for demeter" }).click();
+    await openCenteredHostMenu(page.getByRole("button", { name: "Actions for demeter" }));
     const panel = page.locator("#host-actions");
     const services = panel.getByText("Services");
     await services.focus();
@@ -420,13 +428,34 @@ test.describe("fleet page", () => {
     await expect(services).toBeFocused();
   });
 
-  test("a shortened host menu keeps Hide in view through keyboard navigation and scrolling", async ({ page }) => {
+  test("a delayed scroll after resize keeps the host menu open until the page moves", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    const panel = page.locator("#host-actions");
+    await openCenteredHostMenu(more);
+    await page.setViewportSize({ width: 390, height: 200 });
+    await expect(more).not.toBeInViewport();
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("scroll"));
+      document.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    expect(await page.pageErrors()).toEqual([]);
+    await page.evaluate(() => window.scrollBy(0, 1));
+    await expect(panel).toBeHidden();
+  });
+
+  test("a shortened host menu keeps Hide and manual copy in view and restores focus on Escape", async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
     await refreshedFleet(page, { drawn: (html) => withVisibility(html, "demeter") });
     await page.goto("/");
     const more = page.getByRole("button", { name: "Actions for demeter" });
     const panel = page.locator("#host-actions");
     const hide = panel.getByText("Hide from Fleet");
-    await more.click();
+    await openCenteredHostMenu(more);
     const { width } = page.viewportSize();
     await page.setViewportSize({ width, height: 200 });
     await expect(more).not.toBeInViewport();
@@ -442,6 +471,19 @@ test.describe("fleet page", () => {
     await expect(panel).toBeInViewport({ ratio: 1 });
     await expect(hide).toBeFocused();
     await expect(hide).toBeInViewport({ ratio: 1 });
+    await expect(more).not.toBeInViewport();
+    await panel.getByText("Copy LAN IP").click();
+    const manual = panel.locator("input");
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await expect(manual).toBeFocused();
+    await expect(manual).toBeInViewport({ ratio: 1 });
+    expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe("192.0.2.11");
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(more).toBeFocused();
+    await expect(more).toBeInViewport();
+    await page.keyboard.press("Enter");
+    await expect(panel).toBeVisible();
   });
 
   test("switching between table and cards returns focus to the same host's actions", async ({ page }) => {
@@ -1001,7 +1043,7 @@ test.describe("fleet page", () => {
     });
   }
 
-  test("switching layouts closes even filtered disclosures and leaves focus in search", async ({ page }) => {
+  test("search closes filtered disclosures even when no hosts match across a layout switch", async ({ page }) => {
     await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
     await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus") });
     await page.goto("/?arrange=name");
@@ -1010,7 +1052,15 @@ test.describe("fleet page", () => {
     const search = page.getByLabel("Search hosts");
     await search.fill("zeus");
     await expect(hostRow(page, "artemis")).toBeHidden();
-    await expect(page.locator(".host-fallback[open]")).toHaveCount(2);
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(1);
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
+    await expect(search).toBeFocused();
+
+    await hostRow(page, "zeus").locator(".host-fallback > summary").click();
+    await search.fill("no such host");
+    await expect(page.locator("[data-host-empty]")).toBeVisible();
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
     await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
     await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
     await expect(search).toBeFocused();
