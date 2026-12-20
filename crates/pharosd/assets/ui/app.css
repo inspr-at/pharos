@@ -410,26 +410,80 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
 /* A separate action, never nested in the link to the host. */
 .fleet-label { display:flex; flex-wrap:wrap; align-items:center; gap:2px 4px; min-width:0; }
 .fleet-label .host-label, .hidden-hosts li > * { min-width:0; }
-.hide-host, .hidden-hosts button {
+.host-more, .hidden-hosts button {
   display:inline-flex; align-items:center; justify-content:center; gap:6px; cursor:pointer;
   background:transparent; color:var(--muted); border:0; border-radius:7px; padding:0;
 }
-.hide-host { width:28px; height:28px; margin-block:-1px; }
+.host-more { width:28px; height:28px; margin-block:-1px; }
 .hrow .fleet-label { flex:1; justify-content:space-between; }
 .fleet-table .fleet-label {
   display:grid; grid-template-columns:minmax(0,1fr) 28px; margin-right:-5px; gap:2px; align-items:start;
 }
 @container hosts (950px <= width < 1200px) {
   .fleet-table .fleet-label { grid-template-columns:minmax(0,1fr) 24px; gap:1px; margin-right:-6px; }
-  .fleet-table .hide-host { width:24px; }
+  .fleet-table .host-more { width:24px; }
   .fleet-table .fleet-label .host-label { gap:4px; }
   .fleet-table .fleet-label .host-label > .icon { width:18px; padding:1px; background:none; }
   .fleet-table .fleet-label + .role { margin-left:22px; }
 }
-.hrow .hide-host { width:44px; height:44px; margin-block:-7px; }
+.hrow .host-more { width:44px; height:44px; margin-block:-7px; }
 .hidden-hosts button { color:var(--link); min-height:44px; padding-inline:10px; font:600 13px var(--sans); }
-.hide-host:is(:hover,:focus-visible), .hidden-hosts button:is(:hover,:focus-visible) {
+.host-more:is(:hover,:focus-visible), .hidden-hosts button:is(:hover,:focus-visible) {
   color:var(--link); background:var(--nav-sel-bg);
+}
+/* The small menu shares the same surface and text palette as its row. */
+.host-fallback summary {
+  list-style:none; cursor:pointer; font:700 18px/28px var(--sans); text-align:center;
+}
+.host-fallback[open] { grid-column:1 / -1; }
+.host-fallback button { color:var(--link); background:none; border:none; font:600 14px var(--sans); min-height:40px; }
+.host-more[aria-expanded=true] { color:var(--link); background:var(--nav-sel-bg); }
+.host-actions {
+  position:fixed; inset:auto; margin:0; width:256px; padding:6px; border:1px solid var(--ring);
+  border-radius:14px; color:var(--ink); background:var(--surface);
+  box-shadow:0 12px 36px rgb(3 23 43 / 16%),0 2px 6px rgb(3 23 43 / 8%);
+  font:500 14px/20px var(--sans); text-align:left; overflow-y:auto; overscroll-behavior:contain;
+  scroll-padding-block:4px;
+}
+.host-actions .action-heading {
+  padding:5px 10px 4px; color:var(--muted); overflow-wrap:anywhere;
+}
+.host-actions strong { font:600 13px/18px var(--mono); }
+/* Feedback and manual selection share one row so the actions stay put. */
+.host-actions .manual-copy { height:32px; display:flex; align-items:center; }
+.host-actions [role=status]:empty { visibility:hidden; }
+.host-actions [role=status] {
+  color:var(--muted); font:500 12px/18px var(--sans); text-indent:10px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+.host-actions input {
+  display:block; width:100%; height:100%; padding:6px 10px; font:12px/18px var(--mono);
+  border:1px solid var(--line-2); border-radius:7px; background:var(--surface); color:var(--ink-2);
+}
+.host-actions hr { border:0; border-top:1px solid var(--line); margin:5px 8px; }
+.fl .host-actions :is(a,button) {
+  display:flex; flex-wrap:wrap; width:100%; align-items:center; gap:0 9px;
+  min-height:36px; border:none; border-radius:8px; background:none; text-decoration:none;
+  color:var(--ink); font:inherit; cursor:pointer; text-align:left; padding:6px 10px;
+}
+.host-actions .icon { color:var(--muted); }
+.fl .host-actions :is(a,button):is(:hover,:focus-visible) { color:var(--nav-sel); background:var(--nav-sel-bg); }
+.host-actions :is(a,button):is(:hover,:focus-visible) .icon { color:inherit; }
+.host-actions [data-copy] span {
+  color:var(--muted); font:12px/16px var(--mono); overflow-wrap:anywhere; margin-left:auto;
+}
+.fl .host-actions button[data-copy-failed] {
+  display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--danger);
+}
+@media (pointer:coarse), (max-width:700px) {
+  .host-actions {
+    padding-block:4px;
+    /* A short panel may have less than 4px to spare on each side of a 44px action. */
+    scroll-padding-block:clamp(0px, (100% - 44px) / 2, 4px);
+  }
+  .host-actions hr { margin-block:3px; }
+  .host-actions .action-heading { padding-block:3px 2px; }
+  .fl .host-actions :is(a,button) { min-height:44px; }
 }
 .fl .hidden-hosts { padding:0 20px; scroll-margin-top:16px; }
 .hidden-hosts summary {

@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { fleetData, freshReports } from "./fixtures.mjs";
@@ -50,10 +51,17 @@ async function withFreshReport(info, run) {
       probe.close(() => resolve(port));
     });
   });
+  const now = Math.floor(Date.now() / 1000);
   const store = info.outputPath("hosts.json");
-  fs.writeFileSync(store, JSON.stringify(freshReports(Math.floor(Date.now() / 1000))), { mode: 0o600 });
+  const fleet = info.outputPath("fleet.json");
+  fs.writeFileSync(store, JSON.stringify(freshReports(now)), { mode: 0o600 });
+  fs.writeFileSync(fleet, JSON.stringify(fleetData(now)), { mode: 0o600 });
   const server = spawn(path.resolve("target/debug/pharosd"), [], {
-    env: { PHAROS_ADDR: `127.0.0.1:${port}`, PHAROS_ALLOW_OPEN: "true", PHAROS_DB: store, RUST_LOG: "warn" },
+    env: {
+      PHAROS_ADDR: `127.0.0.1:${port}`, PHAROS_ALLOW_OPEN: "true", PHAROS_DB: store, RUST_LOG: "warn",
+      PHAROS_FLEET_DATA_FILE: fleet,
+      PHAROS_HOSTDASH_LINKS: JSON.stringify({ demeter: "https://demeter.example.test/" }),
+    },
     stdio: "ignore",
   });
   try {
@@ -335,6 +343,517 @@ test.describe("fleet page", () => {
   const rounds = (page, n) => expect(page.locator(".main-in")).toHaveAttribute("data-live-rounds", String(n));
   const phone = (page) => (page.viewportSize()?.width ?? 1440) <= 700;
 
+  test("host actions use the selected row on desktop and phone, without changing preferences", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async (value) => { window.copied = value; } } });
+    });
+    await page.goto("/");
+    const more = (name) => page.getByRole("button", { name: "Actions for " + name });
+    const panel = page.locator("#host-actions");
+    const status = panel.getByRole("status");
+    await more("demeter").click();
+    await expect(panel.getByText("demeter", { exact: true })).toBeVisible();
+    await expect(status).toHaveText("Open a link or copy a value");
+    await expect(status).toBeVisible();
+    await expect(panel.getByRole("link", { name: "Open host" })).toHaveAttribute("href", new URL("/hosts/demeter", page.url()).href);
+    await expect(panel.getByRole("link", { name: "Services" })).toHaveAttribute("href", /\/hosts\/demeter#services$/);
+    await expect(panel.getByRole("link", { name: "Watched CVEs" })).toHaveAttribute("href", /\/hosts\/demeter#watched$/);
+    await expect(panel.getByText("Hide from Fleet")).toBeHidden();
+    await panel.getByText("Copy host link").click();
+    expect(await page.evaluate(() => window.copied)).toBe(new URL("/hosts/demeter", page.url()).href);
+    await expect(status).toHaveText("Copied host link");
+    await panel.getByText("Copy LAN IP").click();
+    expect(await page.evaluate(() => window.copied)).toBe("192.0.2.11");
+    await expect(status).toHaveText("Copied LAN IP");
+    await page.keyboard.press("Escape");
+    await expect(more("demeter")).toBeFocused();
+    await more("nyx").press("Enter");
+    await expect(panel.getByText("Copy LAN IP")).toBeHidden();
+    await expect(panel.getByText("Copy tailnet IP")).toBeHidden();
+    await expect(panel.getByText("Services")).toBeHidden();
+    await expect(status).toHaveText("Open a link or copy a value");
+    await panel.getByText("Copy host link").click();
+    expect(await page.evaluate(() => window.copied)).toBe(new URL("/hosts/nyx", page.url()).href);
+    await page.getByLabel("Search hosts").click();
+    await expect(panel).toBeHidden();
+  });
+
+  test("host actions offer selectable text when clipboard access fails", async ({ page }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+    await page.goto("/");
+    const panel = page.locator("#host-actions");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    const manual = panel.locator("input");
+    const selected = () => manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd));
+    await more.click();
+    await panel.getByText("Copy LAN IP").click();
+    await expect(panel.getByRole("status")).toHaveText("Copy failed");
+    await expect(manual).toHaveAccessibleName("Copy manually");
+    await expect(manual).toHaveJSProperty("readOnly", true);
+    await expect(manual).toBeFocused();
+    expect(await selected()).toBe("192.0.2.11");
+    await page.evaluate(() => {
+      const input = document.querySelector("#host-actions input");
+      window.manualKeyPrevented = {};
+      window.addEventListener("keydown", (event) => {
+        if (event.target === input && (event.key === "Home" || event.key === "ArrowDown")) {
+          window.manualKeyPrevented[event.key] = event.defaultPrevented;
+        }
+      }, false);
+    });
+    await page.keyboard.press("Home");
+    await page.keyboard.press("ArrowDown");
+    expect(await page.evaluate(() => window.manualKeyPrevented)).toEqual({ Home: false, ArrowDown: false });
+    await expect(manual).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(more).toBeFocused();
+    await page.getByRole("button", { name: "Actions for nyx" }).click();
+    await expect(manual).toBeHidden();
+  });
+
+  async function hideableHostActions(page) {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "demeter") });
+    const posts = [];
+    await page.route("**/fleet/visibility", (route) => {
+      if (route.request().method() === "POST") posts.push(new URLSearchParams(route.request().postData()).get("hide"));
+      return route.fulfill({ status: 204 });
+    });
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    return { more, panel: page.locator("#host-actions"), posts };
+  }
+
+  test("double-clicking the centred host trigger cannot hit the shortened panel", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 480 });
+    const { more, panel, posts } = await hideableHostActions(page);
+    await openCenteredHostMenu(more);
+    const trigger = await more.boundingBox();
+    const menu = await panel.boundingBox();
+    expect(Math.abs(trigger.y + trigger.height / 2 - 240)).toBeLessThan(2);
+    expect(menu.y + menu.height <= trigger.y - 4 || menu.y >= trigger.y + trigger.height + 4).toBe(true);
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    expect(await panel.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+    await page.keyboard.press("Escape");
+    await page.dblclick('.fleet-label[data-host-name="demeter"] .host-more:visible');
+    await expect(panel).toBeHidden();
+    expect(posts).toEqual([]);
+  });
+
+  async function placeTriggerNearBottom(more) {
+    await more.evaluate((button) => {
+      button.scrollIntoView({ block: "end" });
+      window.scrollBy(0, 12);
+    });
+  }
+
+  test("at 150px high the menu clears its trigger and Hide is reachable by keyboard and scrolling", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 150 });
+    const { more, panel, posts } = await hideableHostActions(page);
+    await placeTriggerNearBottom(more);
+    await more.click();
+    const trigger = await more.boundingBox();
+    const menu = await panel.boundingBox();
+    await expect(more).toBeInViewport({ ratio: 1 });
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    expect(menu.y + menu.height).toBeLessThanOrEqual(trigger.y - 4);
+    const hide = panel.getByRole("button", { name: "Hide from Fleet" });
+    await expect(hide).not.toBeInViewport();
+    await page.keyboard.press("End");
+    await expect(hide).toBeFocused();
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    expect(await panel.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press("Home");
+    await expect(hide).not.toBeInViewport();
+    await panel.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await hide.click();
+    await expect.poll(() => posts).toEqual(["demeter"]);
+  });
+
+  test("double-clicking each Copy above the trigger selects its own value without moving any action", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 560 });
+    const { more, panel, posts } = await hideableHostActions(page);
+    await more.evaluate((button) => {
+      button.closest(".fleet-label").dataset.public = "203.0.113.1";
+    });
+    await placeTriggerNearBottom(more);
+    const manual = panel.locator("input");
+    const boxes = () => panel.locator("a:visible,button:visible").evaluateAll((items) =>
+      items.map((item) => item.getBoundingClientRect().toJSON()));
+    for (const [key, value] of [
+      ["link", new URL("/hosts/demeter", page.url()).href],
+      ["tailnet", "192.0.2.10"], ["lan", "192.0.2.11"], ["public", "203.0.113.1"],
+    ]) {
+      await more.click();
+      await expect(manual).toBeHidden();
+      await expect(panel.getByText("Hide from Fleet")).toBeEnabled();
+      const menu = await panel.boundingBox();
+      expect(menu.y + menu.height).toBeLessThan((await more.boundingBox()).y);
+      const before = await boxes();
+      await panel.locator(`[data-copy="${key}"]`).dblclick();
+      await expect(manual).toBeFocused();
+      expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe(value);
+      expect(await panel.boundingBox()).toEqual(menu);
+      expect(await boxes()).toEqual(before);
+      expect(posts).toEqual([]);
+      await page.keyboard.press("Escape");
+    }
+  });
+
+  for (const [width, height] of [[1440, 576], [1440, 600], [390, 576], [390, 600], [390, 640]]) {
+  test(`double-clicking Copy at fixed coordinates keeps a clipped host menu still at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const { more, panel, posts } = await hideableHostActions(page);
+    const manual = panel.locator("input");
+    const layout = () => panel.evaluate((node) => ({
+      scrollTop: node.scrollTop,
+      boxes: [...node.querySelectorAll("a,button")].map((item) => item.getBoundingClientRect().toJSON()),
+    }));
+    for (const [key, value] of [
+      ["tailnet", "192.0.2.10"], ["lan", "192.0.2.11"],
+      ["link", new URL("/hosts/demeter", page.url()).href],
+      ["public", "203.0.113.1"],
+    ]) {
+      if (key === "public") await more.evaluate((button) => {
+        button.closest(".fleet-label").dataset.public = "203.0.113.1";
+      });
+      await openCenteredHostMenu(more);
+      const trigger = await more.boundingBox();
+      expect(Math.abs(trigger.y + trigger.height / 2 - height / 2)).toBeLessThan(2);
+      expect(await panel.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+      const copy = panel.locator(`[data-copy="${key}"]`);
+      // Bring the whole target into view before fixing the pointer coordinates.
+      await copy.evaluate((button) => button.scrollIntoView({ block: "nearest", container: "nearest" }));
+      const box = await copy.boundingBox();
+      const before = await layout();
+      await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(copy).toHaveAttribute("data-copy-failed", "");
+      await expect(copy).toHaveText("Copy failed — select below");
+      await expect(copy).toBeInViewport({ ratio: 1 });
+      expect(await copy.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === button;
+      })).toBe(true);
+      await expect(panel.getByRole("status")).toHaveText("Copy failed");
+      await expect(manual).toBeFocused();
+      await expect(manual).toHaveValue(value);
+      expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe(value);
+      expect(await layout()).toEqual(before);
+      expect(posts).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(copy).not.toHaveAttribute("data-copy-failed");
+    }
+  });
+  }
+
+  test("a second click on Copy above the trigger cannot hide the host", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 480 });
+    const { more, panel, posts } = await hideableHostActions(page);
+    await placeTriggerNearBottom(more);
+    await more.click();
+    await expect(panel.getByText("Hide from Fleet")).toBeEnabled();
+    const menu = await panel.boundingBox();
+    expect(menu.y + menu.height).toBeLessThan((await more.boundingBox()).y);
+    const copy = await panel.locator("[data-copy]:visible").last().boundingBox();
+    const x = copy.x + copy.width / 2;
+    const y = copy.y + copy.height * 0.75;
+    await page.mouse.click(x, y);
+    await expect(panel.locator("input")).toBeVisible();
+    await page.mouse.click(x, y);
+    await expect(hostRow(page, "demeter")).toBeVisible();
+    expect(posts).toEqual([]);
+  });
+
+  test("keyboard activation can hide a host immediately after opening the panel", async ({ page }) => {
+    const { more, panel, posts } = await hideableHostActions(page);
+    await more.press("Enter");
+    const count = await panel.locator("a:visible,button:visible").count();
+    for (let i = 1; i < count; i++) await page.keyboard.press("ArrowDown");
+    await expect(panel.getByText("Hide from Fleet")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => posts).toEqual(["demeter"]);
+  });
+
+  async function openCenteredHostMenu(trigger) {
+    await trigger.evaluate((button) => {
+      button.scrollIntoView({ block: "center" });
+      return new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    await trigger.click();
+  }
+
+  for (const [width, height] of [[390, 150], [390, 200], [390, 240], [1440, 150], [1440, 200]]) {
+    test(`centred host menu keeps each focused action visible at ${width}x${height}`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const { more, panel } = await hideableHostActions(page);
+      await openCenteredHostMenu(more);
+      const trigger = await more.boundingBox();
+      const menu = await panel.boundingBox();
+      expect(Math.abs(trigger.y + trigger.height / 2 - height / 2)).toBeLessThan(2);
+      expect(menu.y + menu.height <= trigger.y - 4 || menu.y >= trigger.y + trigger.height + 4).toBe(true);
+      await expect(panel).toBeInViewport({ ratio: 1 });
+
+      async function expectVisibleFocus(control) {
+        await expect(control).toBeFocused();
+        const { inside, hit } = await control.evaluate((item) => {
+          const panel = item.closest("#host-actions");
+          const bounds = panel.getBoundingClientRect();
+          const left = bounds.left + panel.clientLeft;
+          const top = bounds.top + panel.clientTop;
+          const box = item.getBoundingClientRect();
+          return {
+            inside: box.left >= left && box.right <= left + panel.clientWidth &&
+              box.top >= top && box.bottom <= top + panel.clientHeight,
+            hit: document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === item,
+          };
+        });
+        expect(inside).toBe(true);
+        expect(hit).toBe(true);
+      }
+
+      const actions = await panel.locator("a:visible,button:visible").all();
+      await expect(actions[0]).toHaveText("Open host");
+      for (const [index, action] of actions.entries()) {
+        if (index) await page.keyboard.press("ArrowDown");
+        await expectVisibleFocus(action);
+      }
+      await panel.evaluate((node) => { node.scrollTop = 0; });
+      await page.keyboard.press("End");
+      await expectVisibleFocus(actions.at(-1));
+      await page.keyboard.press("ArrowUp");
+      await expect(panel.locator("[data-copy=lan]")).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expectVisibleFocus(panel.getByLabel("Copy manually"));
+    });
+  }
+
+  test("resizing within one layout keeps the menu open and the same action focused", async ({ page }) => {
+    await page.goto("/");
+    await openCenteredHostMenu(page.getByRole("button", { name: "Actions for demeter" }));
+    const panel = page.locator("#host-actions");
+    const services = panel.getByText("Services");
+    await services.focus();
+    await page.setViewportSize({ width: phone(page) ? 430 : 1400, height: 240 });
+    await expect(hostRow(page, "demeter")).toBeVisible();
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await expect(services).toBeFocused();
+  });
+
+  test("a delayed scroll after resize keeps the host menu open until the page moves", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    const panel = page.locator("#host-actions");
+    await openCenteredHostMenu(more);
+    await page.setViewportSize({ width: 390, height: 200 });
+    await expect(more).not.toBeInViewport();
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("scroll"));
+      document.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    await expect(more).toHaveAttribute("aria-expanded", "true");
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    expect(await page.pageErrors()).toEqual([]);
+    await page.evaluate(() => window.scrollBy(0, 1));
+    await expect(panel).toBeHidden();
+  });
+
+  test("a shortened host menu keeps Hide and manual copy in view and restores focus on Escape", async ({ page }) => {
+    const { more, panel } = await hideableHostActions(page);
+    const hide = panel.getByText("Hide from Fleet");
+    await openCenteredHostMenu(more);
+    const { width } = page.viewportSize();
+    await page.setViewportSize({ width, height: 200 });
+    await expect(more).not.toBeInViewport();
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("End");
+    await expect(hide).toBeFocused();
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width, height: 150 });
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await panel.evaluate((node) => { node.scrollTop = 0; });
+    await expect(hide).not.toBeInViewport();
+    await panel.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await expect(hide).toBeFocused();
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await expect(more).not.toBeInViewport();
+    await panel.getByText("Copy LAN IP").click();
+    const manual = panel.locator("input");
+    await expect(panel).toBeInViewport({ ratio: 1 });
+    await expect(manual).toBeFocused();
+    await expect(manual).toBeInViewport({ ratio: 1 });
+    expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe("192.0.2.11");
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(more).toBeFocused();
+    await expect(more).toBeInViewport();
+    await page.keyboard.press("Enter");
+    await expect(panel).toBeVisible();
+  });
+
+  test("switching between table and cards returns focus to the same host's actions", async ({ page }) => {
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    const panel = page.locator("#host-actions");
+    await more.click();
+    await expect(panel).toBeVisible();
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    await expect(panel).toBeHidden();
+    await expect(more).toBeFocused();
+    await expect(more).toBeInViewport();
+  });
+
+  test("after Escape the closed host trigger keeps focus when the layout changes", async ({ page }) => {
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    await more.press("Enter");
+    await expect(page.locator("#host-actions")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    await expect(more).toBeFocused();
+    await expect(more).toBeInViewport();
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("after Escape an offscreen host keeps focus without scrolling across layouts", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 400 });
+    await page.goto("/?arrange=name");
+    const more = page.getByRole("button", { name: "Actions for zeus" });
+    await more.click();
+    await page.keyboard.press("Escape");
+    await expect(more).toBeFocused();
+    // At the top, Chromium's native scroll anchoring leaves scrollY unchanged on resize.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect(more).not.toBeInViewport();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 400 });
+    await expect(more).toBeFocused();
+    await expect(more).not.toBeInViewport();
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  });
+
+  test("the minute tick waits for every touch to end before the host trigger takes focus", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    const requests = [];
+    page.on("request", (request) => {
+      if (request.url() === page.url()) requests.push(request.resourceType());
+    });
+    await more.dispatchEvent("pointerdown", { pointerType: "touch", pointerId: 1, buttons: 1 });
+    await more.dispatchEvent("pointerdown", { pointerType: "touch", pointerId: 2, buttons: 1 });
+    await more.dispatchEvent("pointerup", { pointerType: "touch", pointerId: 1 });
+    await expect(more).not.toBeFocused();
+    await tick(page);
+    await more.dispatchEvent("pointercancel", { pointerType: "touch", pointerId: 2 });
+    expect(requests).toEqual([]);
+    await more.focus();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    expect(requests).toEqual(["fetch"]);
+  });
+
+  test("host actions keep focus through the minute tick and bind again after a refresh", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/?arrange=name&q=demeter");
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    const panel = page.locator("#host-actions");
+    await more.press("Enter");
+    await expect(panel.getByText("Open host")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await tick(page);
+    await expect(panel.getByText("Services")).toBeFocused();
+    await expect(page.locator(".top-sub")).toHaveText(SUB);
+    await page.keyboard.press("Escape");
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(more).toBeFocused();
+    await more.click();
+    await panel.getByText("Watched CVEs").click();
+    await expect(page).toHaveURL(/\/hosts\/demeter#watched$/);
+  });
+
+  test("without JavaScript the server-rendered disclosure posts only the chosen host", async ({ browser, viewport }) => {
+    // The test binary owns the mock sign-in. Allow for its first build.
+    test.setTimeout(180_000);
+    const context = await browser.newContext({ javaScriptEnabled: false, viewport });
+    const server = spawn("cargo", [
+      "test", "--locked", "-p", "pharosd", "auth::tests::signed_in_browser_fleet", "--", "--exact", "--ignored", "--nocapture",
+    ], { stdio: ["pipe", "pipe", "inherit"] });
+    try {
+      let origin;
+      for await (const line of createInterface({ input: server.stdout })) {
+        origin = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+        if (origin) break;
+      }
+      expect(origin).toBeTruthy();
+      const page = await context.newPage();
+      await page.goto(origin + "/fixture/sign-in");
+      await expect(page.locator("[data-logout-form]")).toHaveCount(1);
+      const host = phone(page) ? "zeus" : "demeter";
+      const fallback = hostRow(page, host).locator(".host-fallback");
+      await fallback.locator("summary").click();
+      const posted = page.waitForRequest("**/fleet/visibility");
+      await fallback.getByRole("button", { name: "Hide " + host }).click();
+      const request = await posted;
+      expect(request.method()).toBe("POST");
+      expect([...new URLSearchParams(request.postData())]).toEqual([["arrange", "site"], ["q", ""], ["hide", host]]);
+      await expect(page.locator(`#hidden-hosts [name="unhide"][value="${host}"]`)).toHaveCount(1);
+    } finally {
+      server.stdin.end();
+      await context.close();
+    }
+  });
+
+  // The shared server has no signed-in preferences. Model the form and both
+  // layouts' submitters at the HTTP boundary for the live refresh tests.
+  function withVisibility(html, ...hosts) {
+    const form = '<form id="visibility" action="/fleet/visibility" method="post" hidden><input type="hidden" name="q"></form>';
+    let body = html.replace('<p class="host-empty"', form + '<p class="host-empty"');
+    for (const host of hosts) {
+      const label = `>${host}</a></span>`;
+      for (const layout of ["table", "card"]) {
+        const fallback = `<details class="host-fallback" id="host-fallback-${layout}-${host}"><summary aria-label="Actions for ${host}">⋯</summary><button class="hide-host" form="visibility" name="hide" value="${host}">Hide</button></details>`;
+        body = body.replace(label + "</div>", label + fallback + "</div>");
+      }
+    }
+    return body;
+  }
+
+  test("host actions submit Hide and Unhide only for the chosen host with the current query", async ({ page }) => {
+    const posted = [];
+    const draw = (html) => {
+      if (posted.length !== 1) return withVisibility(html, "zeus");
+      return withHidden("ok")(withVisibility(html))
+        .replace('id="hidden-hosts">', 'id="hidden-hosts" open>')
+        .replace('<span class="zeus-status">ok</span>', '<button form="visibility" name="unhide" value="zeus">Unhide</button>');
+    };
+    const fleet = await (await page.request.get("/?q=zeu")).text();
+    await page.route("**/fleet/visibility", async (route) => {
+      expect(route.request().method()).toBe("POST");
+      posted.push(Object.fromEntries(new URLSearchParams(route.request().postData())));
+      await route.fulfill({ contentType: "text/html", body: draw(fleet) });
+    });
+    await refreshedFleet(page, { drawn: draw });
+    await page.goto("/");
+    await page.getByLabel("Search hosts").fill("zeu");
+    const more = page.getByRole("button", { name: "Actions for zeus" });
+    await more.click();
+    expect(posted).toEqual([]);
+    await page.getByText("Hide from Fleet").click();
+    await expect.poll(() => posted.length).toBe(1);
+    await page.getByRole("button", { name: "Unhide" }).click();
+    await expect(page.locator("#hidden-hosts")).toHaveCount(0);
+    expect(posted).toEqual([{ hide: "zeus", q: "zeu" }, { unhide: "zeus", q: "zeu" }]);
+  });
+
   test("a search keeps its query, focus and caret while the status refreshes", async ({ page }) => {
     await page.clock.install();
     await refreshedFleet(page);
@@ -422,29 +941,30 @@ test.describe("fleet page", () => {
     await expect(hidden).toHaveAttribute("open", "");
   });
 
-  test("a selection left on the list holds the refresh for two minutes, then lets it run", async ({ page }) => {
-    await page.clock.install();
-    await refreshedFleet(page);
-    let asked = 0;
-    page.on("request", (request) => {
-      if (request.resourceType() === "fetch") asked++;
-    });
-    await page.goto("/?q=artem");
-    await hostRow(page, "artemis").evaluate((row) => {
-      const range = document.createRange();
-      range.selectNodeContents(row);
-      document.getSelection().removeAllRanges();
-      document.getSelection().addRange(range);
-    });
-    for (let i = 0; i < 2; i++) {
+  for (const [url, type] of [["/?q=artem", "fetch"], ["/", "document"]]) {
+    test(`each new selection holds the ${type} request for two minutes, then lets it run`, async ({ page }) => {
+      await page.clock.install();
+      await refreshedFleet(page);
+      await page.goto(url);
+      const requests = [];
+      page.on("request", (request) => {
+        if (request.url() === page.url()) requests.push(request.resourceType());
+      });
+      for (const end of [3, 5]) {
+        await hostRow(page, "artemis").locator(".hostname").evaluate((link, end) => {
+          document.getSelection().setBaseAndExtent(link.firstChild, 0, link.firstChild, end);
+        }, end);
+        for (let i = 0; i < 2; i++) {
+          await tick(page);
+          expect(requests).toEqual([]);
+          await expect(page.locator(".top-sub")).toHaveText(SUB);
+        }
+      }
       await tick(page);
-      expect(asked).toBe(0);
-      await expect(page.locator(".top-sub")).toHaveText(SUB);
-    }
-    await tick(page);
-    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
-    expect(asked).toBe(1);
-  });
+      await expect.poll(() => requests).toEqual([type]);
+      if (type === "fetch") await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    });
+  }
 
   test("an open disclosure stays open and the page stays where it was", async ({ page }) => {
     await page.clock.install();
@@ -460,6 +980,17 @@ test.describe("fleet page", () => {
     await expect(page.locator("details.handled")).toHaveAttribute("open", "");
     await expect(page.locator("details.handled summary")).toBeFocused();
     expect(await page.evaluate(() => window.scrollY)).toBe(y);
+  });
+
+  test("a focused host name keeps focus through a minute tick without a search", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto("/");
+    const link = hostRow(page, "artemis").locator(".fleet-label .hostname");
+    await link.focus();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(link).toBeFocused();
   });
 
   test("a host link in focus and a scrolled watchlist stay put, on a desktop and a phone", async ({ page }) => {
@@ -664,6 +1195,158 @@ test.describe("fleet page", () => {
     return REFRESHED(out);
   };
   const top = (locator) => locator.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+
+  test("Hide posts the second host after a live refresh reorders two hideable hosts", async ({ page }) => {
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus"), edit: moved });
+    await page.route("**/fleet/visibility", (route) => route.fulfill({ status: 204 }));
+    await page.goto("/?arrange=name&q=e");
+    const triggers = page.locator(".host-more[data-hide]:visible");
+    await expect(triggers).toHaveCount(2);
+    await expect(triggers.nth(1)).toHaveAccessibleName("Actions for zeus");
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(triggers.nth(1)).toHaveAccessibleName("Actions for artemis");
+    await triggers.nth(1).click();
+    const posted = page.waitForRequest("**/fleet/visibility");
+    await page.getByText("Hide from Fleet").click();
+    const request = await posted;
+    expect(request.method()).toBe("POST");
+    expect(new URLSearchParams(request.postData()).getAll("hide")).toEqual(["artemis"]);
+  });
+
+  test("opening the second host's menu during a refresh keeps focus and Hide on that host", async ({ page }) => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus"), edit: moved, gate });
+    await page.route("**/fleet/visibility", (route) => route.fulfill({ status: 204 }));
+    await page.goto("/?arrange=name&q=e");
+    const second = page.locator(".host-more[data-hide]:visible").nth(1);
+    await expect(second).toHaveAccessibleName("Actions for zeus");
+    const pending = page.waitForRequest((request) => request.resourceType() === "fetch");
+    await tick(page);
+    await pending;
+    await second.click();
+    const panel = page.locator("#host-actions");
+    const hide = panel.getByText("Hide from Fleet");
+    await hide.focus();
+    release();
+    await rounds(page, 1);
+    await expect(page.locator("[data-refresh-failed]")).toHaveCount(0);
+    await expect(panel).toBeVisible();
+    await expect(panel.locator("strong")).toHaveText("zeus");
+    await expect(hide).toBeFocused();
+    const posted = page.waitForRequest("**/fleet/visibility");
+    await page.keyboard.press("Enter");
+    const request = await posted;
+    expect(request.method()).toBe("POST");
+    expect(new URLSearchParams(request.postData()).getAll("hide")).toEqual(["zeus"]);
+  });
+
+  for (const [control, selector] of [
+    ["enhanced trigger", ".host-more"],
+    ["fallback trigger", ".host-fallback > summary"],
+    ["host-name link", ".hostname"],
+  ]) {
+    test(`the ${control} keeps the exact host name across layouts when only case differs`, async ({ page }) => {
+      if (control === "fallback trigger") await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+      // Give both hosts the same search text, including the role.
+      const drawn = (html) => withVisibility(html.replaceAll("artemis", "Zeus")
+        .replaceAll(/data-host="(?:Zeus|zeus) [^"]*"/g, 'data-host="zeus server"'), "Zeus", "zeus");
+      await refreshedFleet(page, { drawn });
+      await page.goto("/?arrange=name&q=e");
+      const controls = page.locator(`[data-host="zeus server"] ${selector}:visible`);
+      const prefix = control === "host-name link" ? "" : "Actions for ";
+      await expect(controls).toHaveCount(2);
+      await expect(controls.first()).toHaveAccessibleName(prefix + "Zeus");
+      await expect(controls.nth(1)).toHaveAccessibleName(prefix + "zeus");
+      await controls.nth(1).focus();
+      await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+      const sameHost = page.locator(`[data-host-name="zeus"] ${selector}:visible`);
+      await expect(sameHost).toBeFocused();
+      await expect(sameHost).toBeInViewport();
+    });
+  }
+
+  test("search closes filtered disclosures even when no hosts match across a layout switch", async ({ page }) => {
+    await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus") });
+    await page.goto("/?arrange=name");
+    await hostRow(page, "artemis").locator(".host-fallback > summary").click();
+    await hostRow(page, "zeus").locator(".host-fallback > summary").click();
+    const search = page.getByLabel("Search hosts");
+    await search.fill("zeus");
+    await expect(hostRow(page, "artemis")).toBeHidden();
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(1);
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
+    await expect(search).toBeFocused();
+
+    await hostRow(page, "zeus").locator(".host-fallback > summary").click();
+    await search.fill("no such host");
+    await expect(page.locator("[data-host-empty]")).toBeVisible();
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
+    await expect(search).toBeFocused();
+  });
+
+  test("without popovers switching layouts closes all disclosures and moves Hide focus to its summary", async ({ page }) => {
+    await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus") });
+    await page.goto("/");
+    await hostRow(page, "artemis").locator(".host-fallback > summary").click();
+    const fallback = hostRow(page, "zeus").locator(".host-fallback");
+    await fallback.locator("summary").click();
+    await fallback.locator("button").focus();
+    await expect(fallback.locator("button")).toBeFocused();
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(2);
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    const summary = hostRow(page, "zeus").locator(".host-fallback > summary");
+    await expect(summary).toBeFocused();
+    await expect(summary).toBeInViewport();
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
+  });
+
+  test("without popovers the same host's summary keeps focus when the layout changes", async ({ page }) => {
+    await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus") });
+    await page.goto("/");
+    await hostRow(page, "zeus").locator(".host-fallback > summary").focus();
+    await page.setViewportSize({ width: phone(page) ? 1440 : 390, height: 900 });
+    const summary = hostRow(page, "zeus").locator(".host-fallback > summary");
+    await expect(summary).toBeFocused();
+    await expect(summary).toBeInViewport();
+  });
+
+  test("without popovers a closed host disclosure keeps focus through a refresh", async ({ page }) => {
+    await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus") });
+    await page.goto("/");
+    const summary = hostRow(page, "zeus").locator(".host-fallback > summary");
+    await summary.focus();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(summary).toBeFocused();
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(0);
+  });
+
+  test("without popovers only the chosen host disclosure stays open and focused after refresh", async ({ page }) => {
+    await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+    await page.clock.install();
+    await refreshedFleet(page, { drawn: (html) => withVisibility(html, "artemis", "zeus"), edit: moved });
+    await page.goto("/?arrange=name");
+    const fallback = hostRow(page, "zeus").locator(".host-fallback");
+    await fallback.locator("summary").click();
+    await fallback.locator("button").focus();
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(page.locator(".host-fallback[open]")).toHaveCount(1);
+    await expect(fallback).toHaveAttribute("open", "");
+    await expect(fallback.locator("button")).toBeFocused();
+  });
 
   test("a host that moves in the order keeps its focus in view", async ({ page }) => {
     await page.clock.install();
@@ -1027,46 +1710,48 @@ test.describe("HostDash drill-down", () => {
     }
   });
 
-  test("a strip opens every service in board order alongside watched CVEs", async ({ page }) => {
-    const violations = watchForViolations(page);
-    await page.goto("/");
-    const row = hostRow(page, "demeter");
-    await expect(row).toContainText("1 high");
-    const strip = row.locator("a[data-service-strip]");
-    const lights = strip.locator("[data-service-light]");
-    await expect(strip).toBeVisible();
-    await expect(lights).toHaveCount(40);
-    await expect(lights.last()).toBeVisible();
-    await expect(lights.first()).toHaveAttribute("title", /Resolver.*Running/i);
-    await expect(lights.nth(1)).toHaveAttribute("title", /Web proxy.*Fault/i);
-    await expect(lights.nth(5)).toHaveAttribute("data-state", "unknown");
-    await strip.click();
-    await expect(page).toHaveURL(/\/hosts\/demeter#services$/);
+  test("a strip opens every service in board order alongside watched CVEs", async ({ page }, info) => {
+    await withFreshReport(info, async (origin) => {
+      const violations = watchForViolations(page);
+      await page.goto(`${origin}/`);
+      const row = hostRow(page, "demeter");
+      await expect(row).toContainText("1 high");
+      const strip = row.locator("a[data-service-strip]");
+      const lights = strip.locator("[data-service-light]");
+      await expect(strip).toBeVisible();
+      await expect(lights).toHaveCount(40);
+      await expect(lights.last()).toBeVisible();
+      await expect(lights.first()).toHaveAttribute("title", /Resolver.*Running/i);
+      await expect(lights.nth(1)).toHaveAttribute("title", /Web proxy.*Fault/i);
+      await expect(lights.nth(5)).toHaveAttribute("data-state", "unknown");
+      await strip.click();
+      await expect(page).toHaveURL(/\/hosts\/demeter#services$/);
 
-    const board = page.locator("[data-board]");
-    await expect(board).toHaveAccessibleName("HostDash services");
-    await expect(board).toBeInViewport();
-    await expect(board).toContainText("Network & routing");
-    const rows = board.locator(".service-row");
-    await expect(rows).toHaveCount(40);
-    for (const [i, [name, state]] of [
-      ["Resolver", "Running"],
-      ["Web proxy", "Fault"],
-      ["Nightly backup", "Last run OK"],
-      ["Importer", "Stopped"],
-      ["Audio", "Muted"],
-      ["Recorder", "Unknown"],
-    ].entries()) {
-      await expect(rows.nth(i)).toContainText(name);
-      await expect(rows.nth(i).locator(".service-state")).toHaveText(state);
-    }
-    await expect(rows.last()).toContainText("Worker 33");
-    await expect(page.getByRole("link", { name: "CVE-2000-1002" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Open locally" })).toHaveAttribute(
-      "href", "https://demeter.example.test/",
-    );
-    // The local board is a destination, never a request made by this page.
-    expect(violations).toEqual([]);
+      const board = page.locator("[data-board]");
+      await expect(board).toHaveAccessibleName("HostDash services");
+      await expect(board).toBeInViewport();
+      await expect(board).toContainText("Network & routing");
+      const rows = board.locator(".service-row");
+      await expect(rows).toHaveCount(40);
+      for (const [i, [name, state]] of [
+        ["Resolver", "Running"],
+        ["Web proxy", "Fault"],
+        ["Nightly backup", "Last run OK"],
+        ["Importer", "Stopped"],
+        ["Audio", "Muted"],
+        ["Recorder", "Unknown"],
+      ].entries()) {
+        await expect(rows.nth(i)).toContainText(name);
+        await expect(rows.nth(i).locator(".service-state")).toHaveText(state);
+      }
+      await expect(rows.last()).toContainText("Worker 33");
+      await expect(page.getByRole("link", { name: "CVE-2000-1002" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Open locally" })).toHaveAttribute(
+        "href", "https://demeter.example.test/",
+      );
+      // The local board is a destination, never a request made by this page.
+      expect(violations).toEqual([]);
+    });
   });
 
   test("service search, watched count and expiry while the user is typing", async ({ page }) => {

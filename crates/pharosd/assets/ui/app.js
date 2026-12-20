@@ -19,6 +19,7 @@
   const THEME_KEY = "pharos-theme";
   const SCROLL_KEY = "pharos-scroll";
   const REFRESH_MS = 60_000;
+  const HOST_TRIGGER = ".host-more, .host-fallback > summary";
 
   const root = document.documentElement;
   const saved = stored("localStorage", THEME_KEY);
@@ -41,6 +42,7 @@
     const query = input.value.trim().toLowerCase();
     for (const item of document.querySelectorAll("[data-host]")) {
       item.hidden = query !== "" && !item.dataset.host.includes(query);
+      if (item.hidden) item.querySelector(".host-fallback[open]")?.removeAttribute("open");
     }
     for (const group of document.querySelectorAll("[data-host-group]")) {
       group.hidden = !group.querySelector("[data-host]:not([hidden])");
@@ -178,6 +180,263 @@
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
     return { bind, close };
+  }
+
+  // One non-modal disclosure. The top layer escapes sticky cells, scrolling
+  // tables and container queries. Keep ordinary links and buttons in tab order.
+  function hostActions() {
+    const template = document.getElementById("host-action-template");
+    if (!template) return null;
+    let opener;
+    let focusedHost;
+    let focusInView;
+    function rememberFocusVisibility() {
+      // Once CSS hides the old layout, keep the last measurement from before the switch.
+      const box = focusedHost?.getBoundingClientRect();
+      if (!box?.width) return;
+      const view = window.visualViewport;
+      const top = view?.offsetTop ?? 0;
+      const left = view?.offsetLeft ?? 0;
+      focusInView = box.bottom > top && box.top < top + (view?.height ?? root.clientHeight) &&
+        box.right > left && box.left < left + (view?.width ?? root.clientWidth);
+    }
+    document.addEventListener("focusin", ({ target }) => {
+      // The open panel sits inside its host's label too.
+      focusedHost = target.closest(".fleet-label") ? target : null;
+      rememberFocusVisibility();
+    });
+    document.addEventListener("focusout", () => {
+      // CSS can hide the old layout and blur its control before resize fires.
+      if (!opener && focusedHost?.getClientRects().length) focusedHost = null;
+    });
+    function resize() {
+      const disclosures = document.querySelectorAll(".host-fallback[open]");
+      const previous = focusedHost;
+      const old = opener ?? previous ?? disclosures[0]?.querySelector("summary");
+      if (!old) return;
+      const other = old.closest(".hlist") ? ".table-scroll" : ".hlist";
+      // Search can hide this host in both layouts. Check a visible group instead.
+      const layout = document.querySelector(`[data-host-group]:not([hidden]) ${other}`);
+      if (!layout?.getClientRects().length) {
+        place(true);
+        return rememberFocusVisibility();
+      }
+      focusedHost = null;
+      close();
+      for (const details of disclosures) details.open = false;
+      const active = document.activeElement;
+      if (!previous || (active && active !== document.body && active !== previous)) return;
+      const name = old.closest(".fleet-label")?.dataset.hostName;
+      const selector = old.matches(".hostname") ? ".hostname" : HOST_TRIGGER;
+      const next = [...document.querySelectorAll(`${other} .fleet-label`)]
+        .find((label) => label.dataset.hostName === name)?.querySelector(selector);
+      if (next?.getClientRects().length) next.focus({ preventScroll: !focusInView });
+    }
+    window.addEventListener("scroll", rememberFocusVisibility, true);
+    window.visualViewport?.addEventListener("scroll", rememberFocusVisibility);
+    window.addEventListener("resize", resize);
+    window.visualViewport?.addEventListener("resize", resize);
+    if (!HTMLElement.prototype.showPopover) return null;
+    const source = template.content.querySelector(".host-more");
+    const panel = template.content.querySelector("#host-actions").cloneNode(true);
+    document.body.append(panel);
+    const firstAction = panel.querySelector("a");
+    const feedback = panel.querySelector("[role=status]");
+    const manual = panel.querySelector("input");
+    const hide = panel.querySelector("[data-hide-action]");
+    const copyLabels = { link: "host link", tailnet: "tailnet IP", lan: "LAN IP", public: "public IP" };
+    let operation = 0;
+    let failedCopy = null;
+    let pointerCopyScrollTop = null;
+    let lastScrollX;
+    let lastScrollY;
+
+    function bind() {
+      for (const label of document.querySelectorAll(".fleet-label")) {
+        const button = source.cloneNode(true);
+        const host = label.dataset.hostName;
+        const fallback = label.querySelector(".host-fallback");
+        if (fallback) {
+          button.dataset.hide = fallback.querySelector("button").value;
+          fallback.remove();
+        }
+        button.value = host;
+        button.title = "Actions for " + host;
+        button.setAttribute("aria-label", button.title);
+        label.append(button);
+      }
+    }
+
+    function restoreCopyLabel() {
+      if (!failedCopy) return;
+      const { button, contents } = failedCopy;
+      button.replaceChildren(...contents);
+      button.style.height = "";
+      delete button.dataset.copyFailed;
+      failedCopy = null;
+    }
+
+    function close(restore = false) {
+      if (!opener) return;
+      const button = opener;
+      opener = null;
+      operation++;
+      panel.hidePopover();
+      restoreCopyLabel();
+      hide.querySelector("button").disabled = true;
+      button.setAttribute("aria-expanded", "false");
+      document.body.append(panel);
+      if (restore) button.focus();
+    }
+
+    function revealFocus() {
+      const item = document.activeElement;
+      if (panel.contains(item)) item.scrollIntoView({ block: "nearest", container: "nearest" });
+    }
+
+    function place(resizing = false) {
+      if (!opener) return;
+      const box = opener.getBoundingClientRect();
+      if (!box.width) return;
+      const view = window.visualViewport;
+      const margin = 8;
+      const left = (view?.offsetLeft ?? 0) + margin;
+      const top = (view?.offsetTop ?? 0) + margin;
+      const width = (view?.width ?? root.clientWidth) - 2 * margin;
+      const height = (view?.height ?? root.clientHeight) - 2 * margin;
+      const bottom = top + height;
+      if (!resizing && (box.bottom < top || box.top > bottom)) return close();
+      panel.style.maxWidth = width + "px";
+      // Measure the full content even if the previous placement made it scroll.
+      const border = panel.offsetHeight - panel.clientHeight;
+      const fullHeight = panel.scrollHeight + border;
+      const minimum = firstAction.offsetHeight + manual.parentElement.offsetHeight + border;
+      const below = bottom - box.bottom - 4;
+      const above = box.top - top - 4;
+      // When the whole menu won't fit below, take the roomier side. Give up
+      // the outer margin if needed for one action and the feedback row.
+      const useBelow = below >= fullHeight || below >= above;
+      const available = Math.min(height, useBelow ? below : above);
+      const extra = Math.min(margin, Math.max(0, minimum - available));
+      panel.style.maxHeight = Math.max(0, available + extra) + "px";
+      const size = panel.getBoundingClientRect();
+      const x = box.left + box.width / 2 > left + width / 2 ? box.right - size.width : box.left;
+      // A resize can leave the trigger outside the viewport. Clamp its edge only.
+      const y = useBelow ? Math.max(top, box.bottom + 4) : Math.min(bottom, box.top - 4) - size.height;
+      panel.style.left = Math.max(left, Math.min(x, left + width - size.width)) + "px";
+      panel.style.top = y + "px";
+      if (resizing) revealFocus();
+      // A scroll that brought the trigger into view can arrive after opening or resizing.
+      lastScrollX = window.scrollX;
+      lastScrollY = window.scrollY;
+    }
+
+    function open(button) {
+      if (opener === button) return close(true);
+      close();
+      sectionTip?.close();
+      opener = button;
+      const label = button.closest(".fleet-label");
+      const host = label.querySelector(".hostname");
+      panel.querySelector("strong").textContent = host.textContent;
+      for (const link of panel.querySelectorAll("[data-open]")) {
+        link.href = host.href;
+        link.hash = link.dataset.open;
+        link.hidden = link.dataset.open === "services" && !label.hasAttribute("data-has-services");
+      }
+      for (const copy of panel.querySelectorAll("[data-copy]")) {
+        const key = copy.dataset.copy;
+        copy.value = key === "link" ? host.href : label.dataset[key] || "";
+        copy.hidden = !copy.value;
+        if (key !== "link") copy.querySelector("span").textContent = copy.value;
+      }
+      hide.hidden = !button.dataset.hide;
+      hide.querySelector("button").disabled = hide.hidden;
+      hide.querySelector("button").value = button.dataset.hide || "";
+      feedback.classList.remove("sr");
+      feedback.textContent = "Open a link or copy a value";
+      manual.hidden = true;
+      button.setAttribute("aria-expanded", "true");
+      button.after(panel);
+      panel.showPopover();
+      panel.scrollTop = 0;
+      place();
+      firstAction.focus({ preventScroll: true });
+    }
+
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest?.(".host-more");
+      if (button) open(button);
+    });
+    function outside(event) {
+      if (opener && !opener.contains(event.target) && !panel.contains(event.target)) close();
+    }
+    document.addEventListener("pointerdown", outside, true);
+    document.addEventListener("focusin", outside);
+    panel.addEventListener("focusin", ({ target }) => {
+      // Neither pressing a clipped Copy button nor focusing its fallback should move it under the pointer.
+      if (target.matches("[data-copy]:active") || (target === manual && pointerCopyScrollTop !== null)) return;
+      revealFocus();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (!opener || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+        return;
+      }
+      if (event.target === manual || !panel.contains(event.target)) return;
+      const items = [...panel.querySelectorAll("a,button")].filter((item) => item.getClientRects().length);
+      const index = items.indexOf(event.target);
+      const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[event.key];
+      if (typeof next !== "number") return;
+      event.preventDefault();
+      const item = items[(next + items.length) % items.length];
+      // Home or End can target the current item after the panel was scrolled.
+      if (item === event.target) return revealFocus();
+      item.focus({ preventScroll: true });
+    });
+    panel.addEventListener("click", async (event) => {
+      const button = event.target.closest("a,button");
+      if (!button) return;
+      restoreCopyLabel();
+      const id = ++operation;
+      if (!button.matches("[data-copy]")) return;
+      try {
+        await navigator.clipboard.writeText(button.value);
+        if (id !== operation) return;
+        manual.hidden = true;
+        feedback.classList.remove("sr");
+        feedback.textContent = "Copied " + copyLabels[button.dataset.copy];
+      } catch {
+        if (id !== operation) return;
+        // Keyboard clicks have detail 0 and should reveal the field.
+        if (event.detail > 0) pointerCopyScrollTop = panel.scrollTop;
+        // Leave the full row to the field and announce a double-click failure only once.
+        feedback.classList.add("sr");
+        if (event.detail < 2 || manual.hidden) feedback.textContent = "Copy failed";
+        manual.value = button.value;
+        manual.hidden = false;
+        manual.focus({ preventScroll: true });
+        manual.select();
+        if (pointerCopyScrollTop !== null) {
+          // The field can be clipped. Preserve the target even if its IP wrapped.
+          failedCopy = { button, contents: [...button.childNodes] };
+          button.style.height = button.getBoundingClientRect().height + "px";
+          button.dataset.copyFailed = "";
+          button.textContent = "Copy failed — select below";
+          panel.scrollTop = pointerCopyScrollTop;
+          pointerCopyScrollTop = null;
+        }
+      }
+    });
+    window.addEventListener("scroll", (event) => {
+      if (!opener || event.composedPath().includes(panel)) return;
+      if (window.scrollX === lastScrollX && window.scrollY === lastScrollY) return;
+      place();
+    }, true);
+    bind();
+    return { bind, active: () => Boolean(opener) };
   }
 
   function initReleaseHistory() {
@@ -321,19 +580,19 @@
   // (PHAROS-367). The page is fetched in the background and its content is
   // swapped around the host controls, which are never replaced: the query,
   // focus and caret stay. Open disclosures and scroll places carry over.
-  function liveFleet(track, holds) {
+  function liveFleet(track, holds, actions) {
     const content = document.querySelector(".main-in");
     const controls = content?.querySelector("form#hosts");
     const input = controls?.querySelector("[data-host-search]");
     if (!input) return null;
-    let pressed = false;
-    document.addEventListener("pointerdown", () => { pressed = true; }, true);
+    const pressed = new Set();
+    document.addEventListener("pointerdown", ({ pointerId }) => pressed.add(pointerId), true);
     for (const type of ["pointerup", "pointercancel"]) {
-      document.addEventListener(type, () => { pressed = false; }, true);
+      document.addEventListener(type, ({ pointerId }) => pressed.delete(pointerId), true);
     }
     // A release can be lost when the window loses focus mid-press.
-    window.addEventListener("blur", () => { pressed = false; });
-    document.addEventListener("visibilitychange", () => { pressed = false; });
+    window.addEventListener("blur", () => pressed.clear());
+    document.addEventListener("visibilitychange", () => pressed.clear());
     // Hidden hosts follows the search until the reader opens or closes it;
     // that choice holds even while the card is gone, until the search changes.
     let choice = location.hash === "#hidden-hosts" ? true : null;
@@ -375,8 +634,8 @@
     }, true);
     let failedSince = null;
     let running = false;
-    // A selection left on the page holds the swap a little, not for ever.
-    let selectionHolds = 0;
+    // A selection left on the page holds a swap or reload for two ticks.
+    let selectionHold;
     let rounds = 0;
     let swaps = 0;
     const release = (doc) => doc.querySelector("aside.side [data-calendar-display]")?.dataset.canonical ?? "";
@@ -384,19 +643,32 @@
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
-      document.activeElement === input || input.value.trim() !== "" || choice !== null ||
+      document.activeElement === input || document.activeElement?.matches(HOST_TRIGGER + ", .fleet-label .hostname") ||
+      input.value.trim() !== "" || choice !== null ||
       Boolean(content.querySelector("details[open]"));
-    const selecting = () => {
+    const selectedRange = () => {
       const selection = document.getSelection();
-      if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+      if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
       const within = selection.getRangeAt(0).commonAncestorContainer;
-      return content.contains(within) && !controls.contains(within);
+      if (!content.contains(within) || controls.contains(within)) return null;
+      return [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset];
     };
     // A press, a dialog or anything the caller holds for: try again next
     // minute. Checked again when the page arrives.
-    const held = () =>
-      pressed || Boolean(document.querySelector("dialog[open]")) || holds() ||
-      (selecting() && selectionHolds < 2);
+    const held = () => {
+      if (pressed.size || document.querySelector("dialog[open]") || holds()) return true;
+      const range = selectedRange();
+      if (!range) {
+        selectionHold = null;
+        return false;
+      }
+      if (range.some((part, i) => part !== selectionHold?.range[i])) {
+        selectionHold = { range, ticks: 0 };
+      }
+      if (selectionHold.ticks >= 2) return false;
+      selectionHold.ticks++;
+      return true;
+    };
 
     const disclosure = (details) => details.id || details.className;
     // Links compare by where they go, however the query was spelled.
@@ -413,7 +685,7 @@
     const identity = (node) => [
       node.tagName,
       node.dataset.place ?? "",
-      node.closest("[data-host]")?.dataset.host.split(" ")[0] ?? "",
+      node.closest("[data-host]")?.querySelector(".fleet-label")?.dataset.hostName ?? "",
       node.closest("details") ? disclosure(node.closest("details")) : "",
       node.getAttribute("class") ?? "",
       target(node),
@@ -529,6 +801,7 @@
       // Bind the new content before anything that could stop half way.
       localTimes(content);
       initSectionTips();
+      actions?.bind();
       track(drawnAt);
 
       for (const details of content.querySelectorAll("details")) {
@@ -591,14 +864,11 @@
           return;
         }
         // The reader may have started something while the page was on its way.
-        if (document.visibilityState !== "visible" || held()) {
-          if (selecting()) selectionHolds++;
-          return;
-        }
+        if (document.visibilityState !== "visible" || held()) return;
         swap(doc, next, started);
         content.dataset.liveSwaps = String(++swaps);
         failedSince = null;
-        selectionHolds = 0;
+        selectionHold = null;
       } catch {
         stale();
       } finally {
@@ -607,13 +877,14 @@
       }
     };
 
-    return { wanted, held, refresh, selecting, hold: () => { if (selecting()) selectionHolds++; } };
+    return { wanted, held, refresh };
   }
 
   document.addEventListener("DOMContentLoaded", () => {
     showTheme();
     initReleaseHistory();
     const track = initHostDash();
+    const actions = hostActions();
     for (const button of document.querySelectorAll("[data-set-theme]")) {
       button.addEventListener("click", () => {
         root.dataset.theme = button.dataset.setTheme;
@@ -663,23 +934,21 @@
     }
 
     const busy = () =>
+      actions?.active() ||
       document.activeElement?.matches("input, select") ||
       document.querySelector("[data-service-search]")?.value ||
       document.querySelector("details[open], dialog[open]") ||
       side?.classList.contains("open");
     // Anything else that holds a full reload holds this refresh too.
     const live = liveFleet(track, () =>
+      actions?.active() ||
       (document.activeElement?.matches("input, select") &&
         !document.activeElement.matches("[data-host-search]")) ||
-      side?.classList.contains("open"));
+      side?.classList.contains("open"), actions);
     setInterval(() => {
-      if (document.visibilityState !== "visible") return;
-      if (live?.wanted()) {
-        if (live.held()) live.hold();
-        else live.refresh();
-      } else if (!busy()) {
-        window.location.reload();
-      }
+      if (document.visibilityState !== "visible" || live?.held()) return;
+      if (live?.wanted()) live.refresh();
+      else if (!busy()) window.location.reload();
     }, REFRESH_MS);
   });
 })();

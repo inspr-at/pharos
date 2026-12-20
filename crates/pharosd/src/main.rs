@@ -746,7 +746,7 @@ mod tests {
         (status, headers, payload)
     }
 
-    fn report_test_state() -> AppState {
+    pub(super) fn report_test_state() -> AppState {
         report_test_state_with_auth(BeaconAuth {
             registration_token: None,
             rotation_file: None,
