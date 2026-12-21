@@ -276,7 +276,7 @@ pub(super) async fn update_visibility(
         (None, Some(name)) => (name, false),
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
-    if fleet_view(&state).row(&host).is_none() {
+    if hide && fleet_view(&state).row(&host).is_none() {
         return StatusCode::NOT_FOUND.into_response();
     }
     let visibility = state.visibility.clone();

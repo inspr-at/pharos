@@ -1019,11 +1019,13 @@ pub(crate) fn fleet_counts(view: &FleetView) -> FleetCounts {
         unknown: 0,
         reboots: 0,
     };
-    for row in view.visible_rows() {
+    for row in &view.rows {
         let security = row.security(view);
-        counts.affected += u32::from(security.affected() > 0);
         counts.unknown += u32::from(security.unknown > 0);
-        counts.reboots += u32::from(row.reboot_due());
+        if !view.is_hidden(row) {
+            counts.affected += u32::from(security.affected() > 0);
+            counts.reboots += u32::from(row.reboot_due());
+        }
     }
     counts
 }
@@ -1505,34 +1507,55 @@ fn hidden_hosts(
     view: &FleetView,
     query: &str,
     selected: Option<usize>,
-) -> String {
-    let mut rows: Vec<_> = view.rows.iter().filter(|row| view.is_hidden(row)).collect();
-    if rows.is_empty() {
-        return String::new();
-    }
-    rows.sort_by_key(|row| &row.name);
+) -> (String, bool) {
+    let Some(names) = view.hidden.as_ref().filter(|names| !names.is_empty()) else {
+        return (String::new(), false);
+    };
+    // Keep an explicit Unhide for departed names. A temporary gap in fleet
+    // data shouldn't erase an operator's preferences on a page read.
+    let rows: std::collections::BTreeMap<_, _> =
+        view.rows.iter().map(|row| (&row.name, row)).collect();
+    let query = query.trim().to_lowercase();
+    let mut matched = false;
     let mut items = String::new();
-    let (mut critical, mut silent, mut online, mut services) = (0, 0, 0, 0);
-    for row in &rows {
-        if row.security(view).critical() {
-            critical += 1;
-        }
+    let (mut critical, mut unknown, mut services, mut departed) = (0, 0, 0, 0);
+    let (mut danger, mut warn, mut silent, mut online) = (0, 0, 0, 0);
+    for host in names {
+        let row = rows.get(host).copied();
+        let search = row.map_or_else(|| host.to_lowercase(), HostRow::search_text);
+        let matches = search.contains(&query);
+        matched |= matches;
+        let hidden = if matches { "" } else { " hidden" };
+        let name = e(host);
+        let unhide = format!(
+            r#"<button form="visibility" type="submit" name="unhide" value="{name}" aria-label="Unhide {name}">{}Unhide</button>"#,
+            icon("eye", "i16")
+        );
+        let Some(row) = row else {
+            departed += 1;
+            let _ = write!(
+                items,
+                r#"<li data-host="{}" data-host-name="{name}"{hidden}><div>{name}</div><span class="muted">Left the fleet</span><div></div>{unhide}</li>"#,
+                e(&search)
+            );
+            continue;
+        };
+        let security = row.security(view);
+        critical += usize::from(security.critical());
+        unknown += usize::from(security.unknown > 0);
         let check_services = hostdash::needs_attention(row, view.now);
         services += usize::from(check_services);
-        if matches!(
-            row.contact.state,
-            ContactState::Online | ContactState::Reachable
-        ) {
-            online += 1;
-        } else {
-            silent += 1;
+        match row.contact.tone {
+            ContactTone::Danger => danger += 1,
+            ContactTone::Warn => warn += 1,
+            ContactTone::Neutral => silent += 1,
+            ContactTone::Ok => online += 1,
         }
         let _ = write!(
             items,
-            r#"<li data-host="{}" class="{}"{}><div>{}<span class="role">{}</span></div><span class="{}">{} {}</span><div>{}{}</div><button form="visibility" type="submit" name="unhide" value="{name}" aria-label="Unhide {name}">{}Unhide</button></li>"#,
-            e(&row.search_text()),
+            r#"<li data-host="{}" data-host-name="{name}" class="{}"{hidden}><div>{}<span class="role">{}</span></div><span class="{}">{} {}</span><div>{}{}</div>{unhide}</li>"#,
+            e(&search),
             row_class(row, selected),
-            hidden_attr(row, query),
             host_label(base, row),
             role_text(view, row, true),
             tone_class(row.contact.tone),
@@ -1544,35 +1567,37 @@ fn hidden_hosts(
             } else {
                 ""
             },
-            icon("eye", "i16"),
-            name = e(&row.name)
         );
     }
     let mut summary = String::new();
     for (count, label, tone) in [
         (critical, "with critical CVEs", "danger"),
+        (unknown, "can't check", PENDING),
         (services, "with service alerts", "warn"),
+        (danger, "with contact problems", "danger"),
+        (warn, "with contact warnings", "warn"),
         (silent, "without contact", "muted"),
         (online, "in contact", "ok"),
+        (departed, "left the fleet", "muted"),
     ] {
         if count > 0 {
             let _ = write!(summary, r#"<span class="{tone}">{count} {label}</span>"#);
         }
     }
-    let matched = rows.iter().any(|row| search_matches(row, query));
     let state = if !matched {
         " hidden"
-    } else if query.trim().is_empty() {
+    } else if query.is_empty() {
         ""
     } else {
         " open"
     };
-    format!(
+    let html = format!(
         r#"<details class="card hidden-hosts" data-host-group id="hidden-hosts"{state}><summary>{}<strong>Hidden hosts ({})</strong><span class="hidden-counts">{summary}</span>{}</summary><p>Hidden only for you. Monitoring and CVE checks continue.</p><ul>{items}</ul></details>"#,
         icon("eye-off", ""),
-        rows.len(),
+        names.len(),
         icon("chevron-down", "")
-    )
+    );
+    (html, matched)
 }
 
 pub(super) fn render_fleet(
@@ -1772,8 +1797,9 @@ fn fleet_html(
             }
         }
     }
-    let any_match = view.rows.iter().any(|row| search_matches(row, &query.q));
-    let no_hosts = if view.rows.is_empty() {
+    let (hidden, hidden_match) = hidden_hosts(base, view, &query.q, selected);
+    let any_match = hidden_match || view.rows.iter().any(|row| search_matches(row, &query.q));
+    let no_hosts = if view.rows.is_empty() && hidden.is_empty() {
         r#"<p class="host-empty" data-host-empty>No hosts yet.</p>"#.to_string()
     } else {
         format!(
@@ -1797,13 +1823,12 @@ fn fleet_html(
     let main = format!(
         "{head}{notice}{metrics}{coverage}{watchlist}{tools}{preferences}{groups}{no_hosts}{hidden}{handled}{legend}{actions}",
         actions = host_actions(),
-        hidden = hidden_hosts(base, view, &query.q, selected),
         head = header(
             base,
             Header {
                 title: "Fleet",
                 back: false,
-                sub: if visible == view.rows.len() { "All hosts at a glance" } else { "Visible hosts · Watchlist includes hidden hosts" }.to_string(),
+                sub: if visible == view.rows.len() { "All hosts at a glance" } else { "Visible hosts · Watchlist and “can't check” include hidden hosts" }.to_string(),
                 meta: data_line(view),
             },
             view.now
@@ -3151,7 +3176,7 @@ mod tests {
         }
         view.hidden = Some(["ares".to_string(), "zeus".to_string()].into());
         assert_eq!(fleet_counts(&view).affected, 0);
-        assert_eq!(fleet_counts(&view).unknown, 0);
+        assert_eq!(fleet_counts(&view).unknown, 1);
         assert!(view.row("ares").unwrap().security(&view).critical());
         for arrange in [Arrange::Site, Arrange::Name, Arrange::Attention] {
             let query = FleetQuery {
@@ -3175,6 +3200,60 @@ mod tests {
         }
         let host = render_host(&base, Some(&user), &view, "ares").unwrap();
         assert!(host.contains("/pharos#hidden-hosts") && !host.contains("data-choose-host"));
+    }
+
+    #[test]
+    fn departed_names_still_have_a_searchable_unhide_action() {
+        let mut view = view_of(None, None, vec![]);
+        view.hidden = Some(["Former".to_string()].into());
+        let query = FleetQuery {
+            q: "former".into(),
+            ..Default::default()
+        };
+        let html = render_fleet(&PublicBasePath::root(), None, &view, &query);
+        assert!(html.contains(r#"id="hidden-hosts" open"#));
+        assert!(html.contains(r#"data-host="former" data-host-name="Former""#));
+        assert!(html.contains("Left the fleet"));
+        assert!(html.contains(r#"name="unhide" value="Former""#));
+        assert!(html.contains("data-host-empty hidden"));
+        assert!(!html.contains("/hosts/Former"));
+    }
+
+    #[test]
+    fn hidden_summary_keeps_contact_alerts_separate_from_unknown_cves() {
+        let mut laptop = listed("laptop", serde_json::json!({}));
+        laptop["availability"] = "client".into();
+        let fleet = data(
+            serde_json::json!([kernel_cve("CVE-2000-0001", "6.18.56")]),
+            serde_json::json!([
+                listed("hades", serde_json::json!({})),
+                listed("zeus", serde_json::json!({})),
+                laptop
+            ]),
+        );
+        let mut offline = report("hades", "6.18.56", "6.18.56");
+        let mut asleep = report("laptop", "6.18.56", "6.18.56");
+        offline.last_seen = Some(NOW - 2 * 86_400);
+        asleep.last_seen = offline.last_seen;
+        let mut view = view_of(
+            Some(fleet),
+            None,
+            vec![offline, asleep, report("zeus", "5.4.1", "5.4.1")],
+        );
+        assert_eq!(fleet_counts(&view).unknown, 1);
+        view.hidden = Some(view.rows.iter().map(|row| row.name.clone()).collect());
+        assert_eq!(fleet_counts(&view).unknown, 1);
+        let html = fleet_page(&view);
+        let (summary, items) = html
+            .split_once(r#"class="hidden-counts">"#)
+            .unwrap()
+            .1
+            .split_once("</summary>")
+            .unwrap();
+        assert!(summary.contains(r#"class="danger">1 with contact problems"#));
+        assert!(summary.contains(r#"class="muted">1 without contact"#));
+        assert!(summary.contains("1 in contact") && summary.contains("1 can't check"));
+        assert!(items.contains(r#"data-host="zeus server" data-host-name="zeus""#));
     }
 
     fn fleet_page(view: &FleetView) -> String {

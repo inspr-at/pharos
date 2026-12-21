@@ -2189,6 +2189,10 @@ mod tests {
         response_cookie(&callback_response, SESSION_COOKIE).unwrap()
     }
 
+    fn mock_operator(auth: &AuthState) -> String {
+        operator_ref_from_principal(auth.human().unwrap().issuer.as_str(), "oidc-e2e-subject")
+    }
+
     #[tokio::test]
     async fn without_a_login_no_route_says_anything_about_a_host() {
         let (provider, server) = start_mock_oidc().await;
@@ -2234,6 +2238,7 @@ mod tests {
             board_links: Default::default(),
             public_base_path: PublicBasePath::root(),
         };
+        let visibility = state.visibility.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = crate::routes::build_router(state);
@@ -2381,6 +2386,28 @@ mod tests {
             action("hide=absent").send().await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
+        let owner = mock_operator(&auth);
+        for operator in [owner.as_str(), "other"] {
+            visibility.set_hidden(operator, "absent", true).unwrap();
+        }
+        assert_eq!(
+            post()
+                .header(header::COOKIE, &cookie)
+                .header("sec-fetch-site", "cross-site")
+                .body("unhide=absent")
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        assert!(visibility.hidden(&owner).unwrap().contains("absent"));
+        assert_eq!(
+            action("unhide=absent").send().await.unwrap().status(),
+            StatusCode::SEE_OTHER
+        );
+        assert!(visibility.hidden(&owner).unwrap().is_empty());
+        assert!(visibility.hidden("other").unwrap().contains("absent"));
         assert_eq!(
             action("hide=hermes&unhide=demeter")
                 .send()
@@ -2484,8 +2511,15 @@ mod tests {
         let state = crate::AppState {
             auth: auth.clone(),
             store: Arc::new(crate::store::Store::new(Some(dir.join("hosts.json"))).unwrap()),
+            fleet_data: Some(crate::fleet_data::FleetDataRuntime::for_test(
+                dir.join("fleet.json"),
+            )),
             ..crate::tests::report_test_state()
         };
+        state
+            .visibility
+            .set_hidden(&mock_operator(&auth), "departed", true)
+            .unwrap();
         let app = crate::routes::build_router(state).route(
             "/fixture/sign-in",
             get(move || async move { sign_in_through_provider(&auth, &provider).await }),
