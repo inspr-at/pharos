@@ -338,7 +338,7 @@ test.describe("fleet page", () => {
   // Hiding needs a signed-in operator, so a Hidden hosts card is drawn in.
   const withHidden = (status, host = "zeus server") => (html) => html.replace(
     '<details class="card handled"',
-    `<details class="card hidden-hosts" data-host-group id="hidden-hosts"><summary><strong>Hidden hosts (1)</strong></summary><ul><li data-host="${host}"><div>zeus</div><span class="zeus-status">${status}</span></li></ul></details><details class="card handled"`,
+    `<details class="card hidden-hosts" data-host-group id="hidden-hosts"><summary><strong>Hidden hosts (1)</strong></summary><ul><li data-host="${host}" data-host-name="zeus"><div>zeus</div><span class="zeus-status">${status}</span></li></ul></details><details class="card handled"`,
   );
   const rounds = (page, n) => expect(page.locator(".main-in")).toHaveAttribute("data-live-rounds", String(n));
   const phone = (page) => (page.viewportSize()?.width ?? 1440) <= 700;
@@ -797,15 +797,28 @@ test.describe("fleet page", () => {
       const page = await context.newPage();
       await page.goto(origin + "/fixture/sign-in");
       await expect(page.locator("[data-logout-form]")).toHaveCount(1);
-      const host = phone(page) ? "zeus" : "demeter";
-      const fallback = hostRow(page, host).locator(".host-fallback");
-      await fallback.locator("summary").click();
-      const posted = page.waitForRequest("**/fleet/visibility");
-      await fallback.getByRole("button", { name: "Hide " + host }).click();
-      const request = await posted;
-      expect(request.method()).toBe("POST");
-      expect([...new URLSearchParams(request.postData())]).toEqual([["arrange", "site"], ["q", ""], ["hide", host]]);
-      await expect(page.locator(`#hidden-hosts [name="unhide"][value="${host}"]`)).toHaveCount(1);
+      const hidden = page.locator("#hidden-hosts");
+      await hidden.locator("summary").click();
+      await expect(hidden.locator("li")).toContainText("Left the fleet");
+      await hidden.getByRole("button", { name: "Unhide departed" }).click();
+      await expect(hidden).toHaveCount(0);
+
+      const unknown = page.locator(".metric").filter({ hasText: "can't check" }).locator("b");
+      const before = await unknown.innerText();
+      for (const host of ["zeus", "hades"]) {
+        const fallback = hostRow(page, host).locator(".host-fallback");
+        await fallback.locator("summary").click();
+        const posted = page.waitForRequest("**/fleet/visibility");
+        await fallback.getByRole("button", { name: "Hide " + host }).click();
+        const request = await posted;
+        expect(request.method()).toBe("POST");
+        expect([...new URLSearchParams(request.postData())]).toEqual([["arrange", "site"], ["q", ""], ["hide", host]]);
+        await expect(hidden.locator(`li[data-host-name="${host}"] [name="unhide"][value="${host}"]`)).toHaveCount(1);
+        await expect(unknown).toHaveText(before);
+        if (host === "zeus") await expect(hidden.locator("summary")).toContainText("1 can't check");
+      }
+      await expect(hidden.locator("summary .danger").filter({ hasText: "1 with contact problems" })).toBeVisible();
+      await expect(hidden.locator("summary")).not.toContainText("without contact");
     } finally {
       server.stdin.end();
       await context.close();
@@ -921,6 +934,23 @@ test.describe("fleet page", () => {
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
     await expect(hidden).not.toHaveAttribute("open", "");
     await expect(page.getByLabel("Search hosts")).toHaveValue("zeus");
+  });
+
+  test("focus follows the exact hidden host when another row appears on refresh", async ({ page }) => {
+    await page.clock.install();
+    // Give both buttons the same target so only the row can identify them.
+    const drawn = withHidden('<button>Unhide</button>');
+    const edit = (html) => REFRESHED(html).replace('<li data-host="zeus server" data-host-name="zeus">',
+      '<li data-host="ares server" data-host-name="ares"><button>Unhide</button></li>$&');
+    await refreshedFleet(page, { drawn, edit });
+    await page.goto("/");
+    const hidden = page.locator("#hidden-hosts");
+    await hidden.locator("summary").click();
+    const zeus = hidden.locator('[data-host-name="zeus"] button');
+    await zeus.focus();
+    await tick(page);
+    await expect(hidden.locator("button")).toHaveCount(2);
+    await expect(zeus).toBeFocused();
   });
 
   test("a hidden host that comes to match the search opens Hidden hosts", async ({ page }) => {

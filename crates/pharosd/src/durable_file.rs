@@ -75,9 +75,14 @@ pub(crate) fn atomic_write_json<T: Serialize>(
     atomic_write(path, &encoded)
 }
 
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), DurableFileError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(DurableFileError::CreateDirectory)?;
+    fs::create_dir_all(parent_directory(path)).map_err(DurableFileError::CreateDirectory)?;
     let temporary = create_temporary_path(path);
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -95,7 +100,7 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<(), DurableFileError> {
         file.flush().map_err(DurableFileError::Flush)?;
         file.sync_all().map_err(DurableFileError::SyncFile)?;
         fs::rename(&temporary, path).map_err(DurableFileError::Rename)?;
-        sync_directory(parent)
+        sync_parent(path)
     })();
 
     if result.is_err() {
@@ -120,8 +125,8 @@ fn create_temporary_path(path: &Path) -> PathBuf {
     ))
 }
 
-fn sync_directory(path: &Path) -> Result<(), DurableFileError> {
-    File::open(path)
+pub(crate) fn sync_parent(path: &Path) -> Result<(), DurableFileError> {
+    File::open(parent_directory(path))
         .and_then(|directory| directory.sync_all())
         .map_err(DurableFileError::SyncDirectory)
 }

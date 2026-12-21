@@ -38,9 +38,10 @@ rollback for everything removed.
 Hosts live in the atomic JSON store at `PHAROS_DB`. Signed-in operators can use
 the **⋯** menu beside a host to open its details, jump to services or watched
 CVEs, copy its link or an available IP address, or choose **Hide from Fleet**.
-Hiding removes the host from Fleet totals, groups and the host switcher.
-Expand **Hidden hosts** or search its name to unhide it. The collapsed
-summary still flags contact, service and critical CVE issues.
+Hiding removes the host from groups, the host switcher and Fleet totals
+except **can't check**. Expand **Hidden hosts** or search its name to unhide
+it, even after it leaves the fleet. The collapsed summary flags contact
+and service alerts, critical CVEs and hosts with unknown CVE status.
 Monitoring, direct links, reports, the watchlist and machine APIs remain intact.
 
 Pharos stores hidden host names per operator (keyed by a digest of the OIDC

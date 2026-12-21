@@ -685,7 +685,8 @@
     const identity = (node) => [
       node.tagName,
       node.dataset.place ?? "",
-      node.closest("[data-host]")?.querySelector(".fleet-label")?.dataset.hostName ?? "",
+      node.closest("[data-host-name]")?.dataset.hostName ??
+        node.closest("[data-host]")?.querySelector(".fleet-label")?.dataset.hostName ?? "",
       node.closest("details") ? disclosure(node.closest("details")) : "",
       node.getAttribute("class") ?? "",
       target(node),
