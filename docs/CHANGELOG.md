@@ -2,7 +2,7 @@
 
 ## 261221205824.0.0 - 2026-12-21
 
-- Hidden hosts tell more of the truth: an always-on host that went offline is flagged as a contact problem rather than grey like a sleeping laptop, and a hidden host whose CVE status cannot be checked still counts as can't-check. A host that has left the fleet can still be unhidden from the list. A damaged visibility file is reported with its path and cause, and keyboard focus stays on the right hidden host across the minute refresh (PHAROS-367).
+- Hidden hosts tell more of the truth: an always-on host that went offline is flagged as a contact problem rather than grey like a sleeping laptop, and a hidden host whose CVE status cannot be checked still counts as can't-check. Operators can still unhide hosts that are no longer in inventory. A damaged visibility file is reported with its path and cause, and keyboard focus stays on the right hidden host across the minute refresh (PHAROS-367).
 
 ## 261220143148.0.0 - 2026-12-20
 
