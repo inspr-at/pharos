@@ -1,5 +1,9 @@
 # Pharos Changelog
 
+## 261221205824.0.0 - 2026-12-21
+
+- Hidden hosts tell more of the truth: an always-on host that went offline is flagged as a contact problem rather than grey like a sleeping laptop, and a hidden host whose CVE status cannot be checked still counts as can't-check. A host that has left the fleet can still be unhidden from the list. A damaged visibility file is reported with its path and cause, and keyboard focus stays on the right hidden host across the minute refresh (PHAROS-367).
+
 ## 261220143148.0.0 - 2026-12-20
 
 - Each host on Fleet has a ⋯ menu: open the host, jump to its services or the CVEs on its watchlist, copy its link or an available IP address, or hide it from Fleet. Hiding moved from the eye icon into this menu; without JavaScript a small fallback still offers it. The menu stays put and in view on short screens, survives the minute refresh, and keeps your focus and place. If copying is blocked, the menu says so and selects the value for you to copy (PHAROS-369).

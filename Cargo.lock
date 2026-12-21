@@ -1268,7 +1268,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pharos-beacon"
-version = "261220143148.0.0"
+version = "261221205824.0.0"
 dependencies = [
  "libc",
  "pharos-core",
@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "pharos-cli"
-version = "261220143148.0.0"
+version = "261221205824.0.0"
 dependencies = [
  "reqwest",
  "serde_json",
@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "pharos-core"
-version = "261220143148.0.0"
+version = "261221205824.0.0"
 dependencies = [
  "icu_properties",
  "proptest",
@@ -1304,7 +1304,7 @@ dependencies = [
 
 [[package]]
 name = "pharosd"
-version = "261220143148.0.0"
+version = "261221205824.0.0"
 dependencies = [
  "axum",
  "base64",
