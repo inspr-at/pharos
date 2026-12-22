@@ -3198,7 +3198,12 @@ mod tests {
             assert!(html.contains(r#"action="/pharos/fleet/visibility""#));
             // The form speaks for the session this page was drawn for.
             let mark = r#"<input type="hidden" name="session_mark" value="page-mark">"#;
-            assert_eq!(html.matches(mark).count(), 1);
+            let (side, main) = html
+                .split_once(r#"action="/pharos/fleet/visibility""#)
+                .unwrap();
+            assert_eq!(main.matches(mark).count(), 1);
+            // And so does Sign out.
+            assert_eq!(side.matches(mark).count(), 1);
             assert!(html.contains("Hidden hosts (2)"));
             assert!(html.contains("1 with critical CVEs"));
             assert!(html.contains("1 without contact") && html.contains("1 in contact"));
@@ -3268,6 +3273,58 @@ mod tests {
         assert!(summary.contains(r#"class="muted">1 without contact"#));
         assert!(summary.contains("1 in contact") && summary.contains("1 can't check"));
         assert!(items.contains(r#"data-host="zeus server" data-host-name="zeus""#));
+    }
+
+    #[test]
+    fn hidden_summary_counts_hosts_with_service_alerts() {
+        let board = |name: &str, states: [&str; 2]| {
+            let mut host = report(name, "6.18.56", "6.18.56");
+            host.hostdash = Some(
+                serde_json::from_value(serde_json::json!({
+                    "schema": pharos_core::HOSTDASH_SCHEMA, "host": name, "generated": NOW - 30,
+                    "services": [
+                        {"id": "svc-1234567890abcdef", "group": "Web", "name": "API", "state": states[0]},
+                        {"id": "svc-1234567890abcdee", "group": "Web", "name": "Jobs", "state": states[1]}
+                    ]
+                }))
+                .unwrap(),
+            );
+            host
+        };
+        let mut view = view_of(
+            None,
+            None,
+            vec![
+                board("ares", ["fault", "stopped"]),
+                board("hades", ["running", "ok"]),
+                board("zeus", ["running", "unknown"]),
+            ],
+        );
+        // Two alerts on one host count once; a healthy or a shown host never does.
+        for (names, count) in [
+            (vec!["hades"], 0),
+            (vec!["ares", "hades"], 1),
+            (vec!["ares", "hades", "zeus"], 2),
+        ] {
+            view.hidden = Some(names.into_iter().map(String::from).collect());
+            let html = fleet_page(&view);
+            let (summary, items) = html
+                .split_once(r#"class="hidden-counts">"#)
+                .unwrap()
+                .1
+                .split_once("</summary>")
+                .unwrap();
+            let items = items.split_once("</ul>").unwrap().0;
+            assert_eq!(
+                summary.contains(&format!(r#"class="warn">{count} with service alerts"#)),
+                count > 0
+            );
+            assert_eq!(summary.contains("with service alerts"), count > 0);
+            assert_eq!(items.matches("Check services").count(), count);
+            let hades = items.split_once(r#"data-host-name="hades""#).unwrap().1;
+            let hades = hades.split_once("</li>").unwrap().0;
+            assert!(!hades.contains("Check services"));
+        }
     }
 
     fn fleet_page(view: &FleetView) -> String {

@@ -1050,6 +1050,67 @@ test.describe("fleet page", () => {
     });
   });
 
+  test("Sign out on a page of another sign-in signs nobody out", async ({ browser, viewport }) => {
+    await withSignIns(browser, { viewport }, async ({ context, origin, signIn }) => {
+      const page = await context.newPage();
+      const other = await context.newPage();
+      await signIn(other, "oidc-e2e");
+      let start;
+      const gate = new Promise((resolve) => { start = resolve; });
+      let waiting = 0;
+      await page.route("**/assets/ui/app.js", async (route) => {
+        waiting++;
+        await gate;
+        await route.continue();
+      });
+      const posted = [];
+      page.on("request", (request) => { if (request.method() === "POST") posted.push(request.url()); });
+      // On a phone Sign out is in the menu.
+      const signOut = async () => {
+        const menu = page.locator(".side-menu");
+        if (await menu.isVisible()) await menu.click();
+        await page.getByRole("button", { name: "Sign out" }).click();
+      };
+      const refused = async (count, user) => {
+        await signOut();
+        await expect(page.getByRole("status")).toHaveText(CHANGED);
+        await expect(page.getByText("Nobody was signed out.")).toBeVisible();
+        // The refusal stays. Its own minute timer must not send the form again.
+        await page.waitForLoadState("load");
+        await tick(page);
+        await page.waitForTimeout(500);
+        expect(posted).toHaveLength(count);
+        await other.reload();
+        await expect(other.locator(".side-name")).toHaveText(user);
+      };
+
+      // The first operator's page is still loading while the second signs in, so
+      // it picks up the second's sign-out cookie.
+      await page.clock.install();
+      await page.goto(origin + "/", { waitUntil: "commit" });
+      await expect.poll(() => waiting).toBe(1);
+      await signIn(other, "second");
+      start();
+      await expect(page.locator(".side-name")).toHaveText("oidc-e2e-user");
+      await refused(1, "second-user");
+
+      // A page that had loaded before the next sign-in gets the same answer.
+      await page.getByRole("link", { name: "Reload Fleet" }).click();
+      await expect(page.locator(".side-name")).toHaveText("second-user");
+      await page.waitForLoadState("load");
+      await signIn(other, "oidc-e2e");
+      await refused(2, "oidc-e2e-user");
+
+      // The page of the current sign-in signs out.
+      await page.getByRole("link", { name: "Reload Fleet" }).click();
+      await expect(page.locator(".side-name")).toHaveText("oidc-e2e-user");
+      await signOut();
+      await expect(page).toHaveURL(origin + "/auth/logged-out");
+      await other.reload();
+      await expect(other.locator(".side-name")).toHaveCount(0);
+    });
+  });
+
   // The shared server has no signed-in preferences. Model the form and both
   // layouts' submitters at the HTTP boundary for the live refresh tests.
   function withVisibility(html, ...hosts) {
