@@ -95,6 +95,11 @@
     document.body.append(tip);
     let active;
     let timer;
+    // Set only while a refresh puts focus back: the section it found shown, by
+    // place and name, and whether the arrow keys were stepping through (a tap
+    // opens a plain label), or null for none. Other focus starts at the first.
+    let resumed;
+    const group = (mark) => mark.parentElement.dataset.group || "Other";
     function close() {
       clearTimeout(timer);
       if (!active) return;
@@ -107,7 +112,7 @@
       close();
       active = mark;
       mark.setAttribute("data-active", "");
-      tip.textContent = mark.parentElement.dataset.group || "Other";
+      tip.textContent = group(mark);
       if (hint) {
         const counter = document.createElement("span");
         counter.textContent = hint;
@@ -152,15 +157,19 @@
           else show(mark);
         });
       }
-      function describe(step) {
+      function describe(step, from = active) {
         if (!marks[0].getClientRects().length) return;
-        const index = (Math.max(0, marks.indexOf(active)) + step + marks.length) % marks.length;
+        const index = (Math.max(0, marks.indexOf(from)) + step + marks.length) % marks.length;
         show(marks[index], "← " + (index + 1) + " / " + marks.length + " →");
       }
       strip.addEventListener("focus", () => {
+        const at = resumed;
         // Tabbing can scroll a new row into view before the next paint.
         requestAnimationFrame(() => {
-          if (strip.matches(":focus-visible") && !active) describe(0);
+          if (at === null || active || !strip.matches(":focus")) return;
+          const mark = [marks[at?.index], ...marks].find((mark) => mark && group(mark) === at?.name);
+          if (at ? at.steps : strip.matches(":focus-visible")) describe(0, mark);
+          else if (mark) show(mark);
         });
       });
       strip.addEventListener("blur", close);
@@ -179,7 +188,17 @@
     });
     window.addEventListener("scroll", close, true);
     window.addEventListener("resize", close);
-    return { bind, close };
+    const shown = (strip) => active && strip?.contains(active)
+      ? {
+        index: [...strip.querySelectorAll(".group-mark")].indexOf(active), name: group(active),
+        steps: Boolean(tip.firstElementChild),
+      } : null;
+    const refocus = (strip, section) => {
+      resumed = section;
+      strip.focus({ preventScroll: true });
+      resumed = undefined;
+    };
+    return { bind, close, shown, refocus };
   }
 
   // One non-modal disclosure. The top layer escapes sticky cells, scrolling
@@ -248,6 +267,7 @@
     let operation = 0;
     let failedCopy = null;
     let pointerCopyScrollTop = null;
+    let reported = false;
     let lastScrollX;
     let lastScrollY;
 
@@ -294,6 +314,20 @@
       if (panel.contains(item)) item.scrollIntoView({ block: "nearest", container: "nearest" });
     }
 
+    // While actions lie below the fold of a list at its top, the reserved row
+    // stays at the panel's foot and says so. A copy's result takes the row
+    // back, and it never covers the focused action: without room, no hint.
+    function hintMore() {
+      if (!opener) return;
+      const foot = panel.getBoundingClientRect().top + panel.clientTop + panel.clientHeight;
+      const end = (item) => item.getBoundingClientRect().bottom;
+      const last = [...panel.querySelectorAll("a,button")].findLast((item) => item.getClientRects().length);
+      const item = panel.contains(document.activeElement) ? document.activeElement : firstAction;
+      const room = foot - manual.parentElement.offsetHeight - 4;
+      panel.toggleAttribute("data-more",
+        !reported && panel.scrollTop < 1 && end(last) > foot + 1 && end(item) <= room);
+    }
+
     function place(resizing = false) {
       if (!opener) return;
       const box = opener.getBoundingClientRect();
@@ -325,6 +359,7 @@
       const y = useBelow ? Math.max(top, box.bottom + 4) : Math.min(bottom, box.top - 4) - size.height;
       panel.style.left = Math.max(left, Math.min(x, left + width - size.width)) + "px";
       panel.style.top = y + "px";
+      hintMore();
       if (resizing) revealFocus();
       // A scroll that brought the trigger into view can arrive after opening or resizing.
       lastScrollX = window.scrollX;
@@ -356,6 +391,7 @@
       feedback.classList.remove("sr");
       feedback.textContent = "Open a link or copy a value";
       manual.hidden = true;
+      reported = false;
       button.setAttribute("aria-expanded", "true");
       button.after(panel);
       panel.showPopover();
@@ -375,9 +411,10 @@
     document.addEventListener("focusin", outside);
     panel.addEventListener("focusin", ({ target }) => {
       // Neither pressing a clipped Copy button nor focusing its fallback should move it under the pointer.
-      if (target.matches("[data-copy]:active") || (target === manual && pointerCopyScrollTop !== null)) return;
-      revealFocus();
+      if (!target.matches("[data-copy]:active") && (target !== manual || pointerCopyScrollTop === null)) revealFocus();
+      hintMore();
     });
+    panel.addEventListener("scroll", hintMore);
     document.addEventListener("keydown", (event) => {
       if (!opener || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.key === "Escape") {
@@ -402,23 +439,33 @@
       restoreCopyLabel();
       const id = ++operation;
       if (!button.matches("[data-copy]")) return;
+      const from = document.activeElement;
       try {
         await navigator.clipboard.writeText(button.value);
         if (id !== operation) return;
         manual.hidden = true;
         feedback.classList.remove("sr");
         feedback.textContent = "Copied " + copyLabels[button.dataset.copy];
+        reported = true;
+        hintMore();
       } catch {
         if (id !== operation) return;
+        reported = true;
+        hintMore();
+        // A slow failure must not take focus back from where the person went
+        // since. The pressed button then says it, as for a pointer.
+        const moved = ![from, manual].includes(document.activeElement);
         // Keyboard clicks have detail 0 and should reveal the field.
-        if (event.detail > 0) pointerCopyScrollTop = panel.scrollTop;
+        if (event.detail > 0 || moved) pointerCopyScrollTop = panel.scrollTop;
         // Leave the full row to the field and announce a double-click failure only once.
         feedback.classList.add("sr");
         if (event.detail < 2 || manual.hidden) feedback.textContent = "Copy failed";
         manual.value = button.value;
         manual.hidden = false;
-        manual.focus({ preventScroll: true });
-        manual.select();
+        if (!moved) {
+          manual.focus({ preventScroll: true });
+          manual.select();
+        }
         if (pointerCopyScrollTop !== null) {
           // The field can be clipped. Preserve the target even if its IP wrapped.
           failedCopy = { button, contents: [...button.childNodes] };
@@ -606,29 +653,15 @@
       }
     });
     input.addEventListener("input", () => { choice = null; });
-    // Sign-in turns the logout cookie over. Its value never leaves the page:
-    // it only tells whether this browser signed in again since the page loaded.
-    const session = () => {
-      try {
-        const prefix = "__Host-pharos_logout_csrf=";
-        const pair = document.cookie.split(";").map((part) => part.trim()).find((part) => part.startsWith(prefix));
-        return pair ? pair.slice(prefix.length) : "";
-      } catch {
-        return null;
-      }
-    };
-    const loadedAs = session();
-    // Open Fleet has no sign-in to change. Signed in, a cookie the page may
-    // not read cannot show the sign-in is the same, so it counts as changed.
-    const signedIn = Boolean(document.querySelector("[data-logout-form]"));
-    const signedInAgain = () => {
-      const now = session();
-      if (signedIn && (!now || !loadedAs)) return true;
-      return now !== loadedAs;
-    };
-    // Preferences of whoever signed in since must not change from this page.
+    // The server marks a page with the session it drew it for. Open Fleet has
+    // no sign-in to change, and no mark.
+    const session = (doc) => doc.querySelector("[data-session-mark]")?.dataset.sessionMark ?? "";
+    const drawnFor = session(document);
+    let signedInAgain = false;
+    // The server refuses preferences from a page of another session. Once a
+    // refresh has found that out, reload instead of asking for the refusal.
     document.addEventListener("submit", (event) => {
-      if (event.target.id !== "visibility" || !signedInAgain()) return;
+      if (event.target.id !== "visibility" || !signedInAgain) return;
       event.preventDefault();
       window.location.reload();
     }, true);
@@ -643,7 +676,8 @@
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
-      document.activeElement === input || document.activeElement?.matches(HOST_TRIGGER + ", .fleet-label .hostname") ||
+      document.activeElement === input ||
+      document.activeElement?.matches(HOST_TRIGGER + ", .fleet-label .hostname, [data-service-strip]") ||
       input.value.trim() !== "" || choice !== null ||
       Boolean(content.querySelector("details[open]"));
     const selectedRange = () => {
@@ -718,7 +752,8 @@
     const view = window.visualViewport;
     // In what the reader sees (a phone keyboard shrinks it) and inside the
     // strip or table that scrolls the element, if any.
-    const inView = (node, whole = false) => {
+    // `clipped` is how much of its top and bottom edge the node may lose.
+    const inView = (node, clipped = null) => {
       const box = node.getBoundingClientRect();
       let [top, right, bottom, left] = view
         ? [view.offsetTop, view.offsetLeft + view.width, view.offsetTop + view.height, view.offsetLeft]
@@ -729,8 +764,9 @@
         [top, right, bottom, left] = [Math.max(top, clip.top), Math.min(right, clip.right),
           Math.min(bottom, clip.bottom), Math.max(left, clip.left)];
       }
-      // A field is in view only with its whole height: its text and caret.
-      if (whole) return box.top >= top && box.bottom <= bottom && box.right > left && box.left < right;
+      if (clipped !== null) {
+        return box.top + clipped >= top && box.bottom - clipped <= bottom && box.right > left && box.left < right;
+      }
       return box.bottom > top && box.right > left && box.top < bottom && box.left < right;
     };
     const lift = () => {
@@ -739,13 +775,33 @@
       const covered = Math.max(0, window.innerHeight - view.height - view.offsetTop);
       note.style.setProperty("--keyboard", covered + "px");
     };
-    view?.addEventListener("resize", lift);
+    // The note may land on the control in use at the very foot. Scroll just
+    // that clear of it. Later focus moves mind the note by themselves (app.css).
+    const clearFoot = (note) => {
+      const active = document.activeElement;
+      if (pressed.size || holds() || !content.contains(active)) return;
+      // The foot of the window may hide up to half of it already. A table can
+      // be as tall as the window: it moves only if little of it is hidden.
+      if (!inView(active, Math.min(active.offsetHeight / 2, 24))) return;
+      const box = active.getBoundingClientRect();
+      const over = note.getBoundingClientRect();
+      const covered = box.bottom + 8 - over.top;
+      if (covered <= 0 || box.right <= over.left || box.left >= over.right) return;
+      if (box.top - covered >= (view?.offsetTop ?? 0)) window.scrollBy(0, covered);
+    };
     view?.addEventListener("scroll", lift);
+    view?.addEventListener("resize", () => {
+      lift();
+      // An opening keyboard brings the note up to the field it types in.
+      const note = content.querySelector("[data-refresh-failed]");
+      if (note && document.activeElement === input) clearFoot(note);
+    });
 
     const stale = (headline, detail) => {
       failedSince ??= new Date();
       let note = content.querySelector("[data-refresh-failed]");
-      if (!note) {
+      const fresh = !note;
+      if (fresh) {
         note = document.createElement("div");
         note.className = "notice";
         note.setAttribute("role", "status");
@@ -772,6 +828,7 @@
         failedSince.toLocaleTimeString([], { hour12: false }) + ". The status shown may be out of date.";
       note.querySelector(".nsub").textContent = detail ??
         "Pharos tries again every minute. Reload the page to see the latest.";
+      if (fresh) clearFoot(note);
     };
 
     const swap = (doc, next, drawnAt) => {
@@ -782,9 +839,13 @@
       const focus = active && active !== document.body && content.contains(active) && !controls.contains(active)
         ? visible(active.tagName).find(({ node }) => node === active)?.key : null;
       const focusShown = focus ? inView(active) : false;
-      // The kept search field can move too, when what is above it grows.
-      const typing = controls.contains(active) && inView(active, true) ? active : null;
+      // The kept search field can move too, when what is above it grows. Its
+      // text sits mid-height: a clipped edge leaves text and caret in view.
+      const edge = active === input
+        ? (input.offsetHeight - (parseFloat(getComputedStyle(input).lineHeight) || input.offsetHeight)) / 2 : 0;
+      const typing = controls.contains(active) && inView(active, edge) ? active : null;
       const y = window.scrollY;
+      const section = sectionTip?.shown(active) ?? null;
       sectionTip?.close();
 
       const nodes = [...next.childNodes].map((node) =>
@@ -819,11 +880,13 @@
         if (left) node.scrollLeft = left;
       }
       window.scrollTo(window.scrollX, y);
-      if (typing && !inView(typing, true)) typing.scrollIntoView({ block: "nearest", inline: "nearest" });
+      // Bring it back with its whole height.
+      if (typing && !inView(typing, 0)) typing.scrollIntoView({ block: "nearest", inline: "nearest" });
       if (focus) {
         for (const { node, key } of visible(focus.split("\n")[0])) {
           if (key !== focus) continue;
-          node.focus({ preventScroll: true });
+          if (node.matches("[data-service-strip]")) sectionTip.refocus(node, section);
+          else node.focus({ preventScroll: true });
           if (document.activeElement !== node) continue;
           // A host or a card can move when the order follows its state. The
           // page stays where the reader left it; only what was in focus and
@@ -855,8 +918,9 @@
           return;
         }
         // Someone signed in since: this page is not theirs. Reload.
-        if (signedInAgain()) {
-          stale("Your sign-in changed since this page loaded, or can't be confirmed.", "Reload the page to go on.");
+        signedInAgain = session(doc) !== drawnFor;
+        if (signedInAgain) {
+          stale("Your sign-in changed since this page loaded.", "Reload the page to go on.");
           return;
         }
         // A new release may draw what this script does not know.
@@ -949,7 +1013,9 @@
     setInterval(() => {
       if (document.visibilityState !== "visible" || live?.held()) return;
       if (live?.wanted()) live.refresh();
-      else if (!busy()) window.location.reload();
+      // Not a page without content, such as a refusal: a reload would send the
+      // refused form again.
+      else if (document.querySelector(".main-in") && !busy()) window.location.reload();
     }, REFRESH_MS);
   });
 })();
