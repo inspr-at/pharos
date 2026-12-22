@@ -10,6 +10,7 @@ import { fleetData, freshReports } from "./fixtures.mjs";
 const RUN_DIR = process.env.PHAROS_BROWSER_RUN_DIR;
 const BARE = `http://127.0.0.1:${process.env.PHAROS_BROWSER_BARE_PORT}`;
 const FLAKY = `http://127.0.0.1:${process.env.PHAROS_BROWSER_FLAKY_PORT}`;
+const LAYOUT = `http://127.0.0.1:${process.env.PHAROS_BROWSER_LAYOUT_PORT}`;
 const PAGES = [
   "/",
   "/updates",
@@ -412,6 +413,44 @@ test.describe("fleet page", () => {
     await expect(manual).toBeHidden();
   });
 
+  for (const [how, press] of [
+    ["key", (copy) => copy.press("Enter")],
+    ["pointer", (copy) => copy.click()],
+  ]) {
+    test(`a slow clipboard failure after a ${how} press leaves focus where the person went since`, async ({ page }) => {
+      await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: () => new Promise((_, reject) => { window.refuseCopy = reject; }) },
+      }));
+      await page.goto("/");
+      await page.getByRole("button", { name: "Actions for demeter" }).click();
+      const panel = page.locator("#host-actions");
+      const manual = panel.locator("input");
+      const copy = panel.locator("[data-copy=link]");
+      const refuse = () => page.evaluate(() => window.refuseCopy(new Error("refused")));
+
+      await press(copy);
+      await page.keyboard.press("ArrowDown");
+      const next = panel.locator("[data-copy=tailnet]");
+      await expect(next).toBeFocused();
+      const boxes = () => places(...["link", "tailnet", "lan"].map((key) => panel.locator(`[data-copy=${key}]`)));
+      const before = await boxes();
+      await refuse();
+      // The failure shows on the button and in the row. Focus and layout stay.
+      await expect(copy).toHaveText("Copy failed — select below");
+      await expect(panel.getByRole("status")).toHaveText("Copy failed");
+      await expect(manual).toBeVisible();
+      await expect(manual).toHaveValue(new URL("/hosts/demeter", page.url()).href);
+      await expect(next).toBeFocused();
+      expectUnmoved(await boxes(), before);
+
+      // Someone who waited on the button still gets the selected value.
+      await press(next);
+      await refuse();
+      await expect(manual).toBeFocused();
+      expect(await manual.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe("192.0.2.10");
+    });
+  }
+
   async function hideableHostActions(page) {
     await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
     await refreshedFleet(page, { drawn: (html) => withVisibility(html, "demeter") });
@@ -629,6 +668,65 @@ test.describe("fleet page", () => {
     });
   }
 
+  test("a menu that overflows says there is more below while it is at its top", async ({ page }) => {
+    const { width } = page.viewportSize();
+    // On a phone the actions are taller. Both sizes cut the list above the row.
+    await page.setViewportSize({ width, height: 576 });
+    const { more, panel } = await hideableHostActions(page);
+    const hint = panel.getByText("More actions below");
+    const actions = panel.locator("a:visible,button:visible");
+    const boxes = () => actions.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().toJSON()));
+    const scrollTo = (top) => panel.evaluate((node, top) => { node.scrollTop = top; }, top);
+    await openCenteredHostMenu(more);
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    await expect(actions.last()).not.toBeInViewport({ ratio: 1 });
+    expect(await panel.evaluate((node) => node.scrollTop)).toBe(0);
+    // It lies on the panel's inner edge: no slice of an action shows below it.
+    const [below, above] = await panel.evaluate((node) => {
+      const row = node.querySelector(".manual-copy").getBoundingClientRect();
+      const foot = node.getBoundingClientRect().top + node.clientTop + node.clientHeight;
+      return [foot - row.bottom, row.top - document.activeElement.getBoundingClientRect().bottom];
+    });
+    expect(Math.abs(below)).toBeLessThanOrEqual(1);
+    expect(above).toBeGreaterThanOrEqual(3.5);
+    // The row takes no space of its own and does not cover what has focus.
+    const shown = await boxes();
+    await panel.evaluate((node) => node.removeAttribute("data-more"));
+    expect(await boxes()).toEqual(shown);
+    await scrollTo(1);
+    await expect(hint).toBeHidden();
+    await scrollTo(0);
+    await expect(hint).toBeInViewport({ ratio: 1 });
+    for (let i = 1; i < await actions.count(); i++) {
+      await page.keyboard.press("ArrowDown");
+      const action = actions.nth(i);
+      await expect(action).toBeFocused();
+      expect(await action.evaluate((item) => {
+        const { x, width, bottom, top } = item.getBoundingClientRect();
+        return [top + 2, bottom - 2].every((y) => item.contains(document.elementFromPoint(x + width / 2, y)));
+      })).toBe(true);
+    }
+    await expect(hint).toBeHidden();
+
+    // A copy's result takes the row back, also at the top of the list.
+    await page.keyboard.press("Escape");
+    await openCenteredHostMenu(more);
+    await expect(hint).toBeVisible();
+    await panel.locator("[data-copy=link]").evaluate((button) => button.click());
+    await expect(panel.locator("input")).toBeVisible();
+    await scrollTo(0);
+    await expect(hint).toBeHidden();
+
+    // No room beside the first action, or nothing below: no hint.
+    for (const height of [150, 1000]) {
+      await page.keyboard.press("Escape");
+      await page.setViewportSize({ width, height });
+      await openCenteredHostMenu(more);
+      await expect(panel).toBeVisible();
+      await expect(hint).toBeHidden();
+    }
+  });
+
   test("resizing within one layout keeps the menu open and the same action focused", async ({ page }) => {
     await page.goto("/");
     await openCenteredHostMenu(page.getByRole("button", { name: "Actions for demeter" }));
@@ -780,10 +878,12 @@ test.describe("fleet page", () => {
     await expect(page).toHaveURL(/\/hosts\/demeter#watched$/);
   });
 
-  test("without JavaScript the server-rendered disclosure posts only the chosen host", async ({ browser, viewport }) => {
-    // The test binary owns the mock sign-in. Allow for its first build.
+  /** A Fleet with real sign-ins. The test binary owns the mock provider. Open
+   *  /fixture/sign-in/<person> in a tab to sign that browser in as them. */
+  async function withSignIns(browser, options, run) {
+    // Allow for the test binary's first build.
     test.setTimeout(180_000);
-    const context = await browser.newContext({ javaScriptEnabled: false, viewport });
+    const context = await browser.newContext(options);
     const server = spawn("cargo", [
       "test", "--locked", "-p", "pharosd", "auth::tests::signed_in_browser_fleet", "--", "--exact", "--ignored", "--nocapture",
     ], { stdio: ["pipe", "pipe", "inherit"] });
@@ -794,9 +894,22 @@ test.describe("fleet page", () => {
         if (origin) break;
       }
       expect(origin).toBeTruthy();
+      const signIn = async (page, person) => {
+        await page.goto(origin + "/fixture/sign-in/" + person);
+        await expect(page.locator(".side-name")).toHaveText(person + "-user");
+      };
+      await run({ context, origin, signIn });
+    } finally {
+      server.stdin.end();
+      await context.close();
+    }
+  }
+  const CHANGED = "Your sign-in changed since this page loaded.";
+
+  test("without JavaScript the server-rendered disclosure posts only the chosen host", async ({ browser, viewport }) => {
+    await withSignIns(browser, { javaScriptEnabled: false, viewport }, async ({ context, signIn }) => {
       const page = await context.newPage();
-      await page.goto(origin + "/fixture/sign-in");
-      await expect(page.locator("[data-logout-form]")).toHaveCount(1);
+      await signIn(page, "oidc-e2e");
       const hidden = page.locator("#hidden-hosts");
       await hidden.locator("summary").click();
       await expect(hidden.locator("li")).toContainText("Left the fleet");
@@ -812,17 +925,129 @@ test.describe("fleet page", () => {
         await fallback.getByRole("button", { name: "Hide " + host }).click();
         const request = await posted;
         expect(request.method()).toBe("POST");
-        expect([...new URLSearchParams(request.postData())]).toEqual([["arrange", "site"], ["q", ""], ["hide", host]]);
+        expect([...new URLSearchParams(request.postData())]).toEqual([
+          ["session_mark", expect.stringMatching(/^[\w-]{22}$/)], ["arrange", "site"], ["q", ""], ["hide", host],
+        ]);
         await expect(hidden.locator(`li[data-host-name="${host}"] [name="unhide"][value="${host}"]`)).toHaveCount(1);
         await expect(unknown).toHaveText(before);
         if (host === "zeus") await expect(hidden.locator("summary")).toContainText("1 can't check");
       }
       await expect(hidden.locator("summary .danger").filter({ hasText: "1 with contact problems" })).toBeVisible();
       await expect(hidden.locator("summary")).not.toContainText("without contact");
-    } finally {
-      server.stdin.end();
-      await context.close();
-    }
+    });
+  });
+
+  test("without JavaScript a page of another sign-in hides and unhides nothing", async ({ browser, viewport }) => {
+    await withSignIns(browser, { javaScriptEnabled: false, viewport }, async ({ context, signIn }) => {
+      const page = await context.newPage();
+      await signIn(page, "oidc-e2e");
+      const other = await context.newPage();
+      await signIn(other, "second");
+      const hide = async (page) => {
+        const fallback = hostRow(page, "zeus").locator(".host-fallback");
+        await fallback.locator("summary").click();
+        await fallback.getByRole("button", { name: "Hide zeus" }).click();
+      };
+      const expectHidden = async (page, ...names) => {
+        await expect(page.locator("#hidden-hosts li")).toHaveCount(names.length);
+        for (const name of names) await expect(page.locator(`#hidden-hosts li[data-host-name="${name}"]`)).toHaveCount(1);
+      };
+      // The first operator's page is still open. Its Hide must not count as the
+      // second operator's, nor its Unhide of a host that only the first has hidden.
+      await hide(page);
+      await expect(page.getByRole("status")).toHaveText(CHANGED);
+      await other.reload();
+      await expectHidden(other);
+      await hide(other);
+      await expectHidden(other, "zeus");
+
+      await signIn(page, "oidc-e2e");
+      await expectHidden(page, "departed");
+      await signIn(other, "second");
+      await page.locator("#hidden-hosts summary").click();
+      await page.getByRole("button", { name: "Unhide departed" }).click();
+      await expect(page.getByRole("status")).toHaveText(CHANGED);
+      await page.getByRole("link", { name: "Reload Fleet" }).click();
+      await expect(page.locator(".side-name")).toHaveText("second-user");
+      await expectHidden(page, "zeus");
+      await signIn(page, "oidc-e2e");
+      await expectHidden(page, "departed");
+    });
+  });
+
+  test("a page drawn before another sign-in acts for nobody, even if its script starts after it", async ({ browser, viewport }) => {
+    await withSignIns(browser, { viewport }, async ({ context, origin, signIn }) => {
+      const page = await context.newPage();
+      const other = await context.newPage();
+      await signIn(other, "oidc-e2e");
+      let start;
+      const gate = new Promise((resolve) => { start = resolve; });
+      let waiting = 0;
+      await page.route("**/assets/ui/app.js", async (route) => {
+        waiting++;
+        await gate;
+        await route.continue();
+      });
+      const posted = [];
+      page.on("request", (request) => { if (request.method() === "POST") posted.push(request.url()); });
+      // The first operator's page is drawn. Its script starts under the second's session.
+      await page.clock.install();
+      await page.goto(origin + "/", { waitUntil: "commit" });
+      await expect.poll(() => waiting).toBe(1);
+      await signIn(other, "second");
+      start();
+      await expect(page.locator(".side-name")).toHaveText("oidc-e2e-user");
+      const more = page.getByRole("button", { name: "Actions for zeus" });
+      await more.click();
+      await page.getByText("Hide from Fleet").click();
+      await expect(page.getByRole("status")).toHaveText(CHANGED);
+      expect(posted).toHaveLength(1);
+      // The refusal stays. Its own minute timer must not send the form again.
+      await page.waitForLoadState("load");
+      await tick(page);
+      await page.waitForTimeout(500);
+      expect(posted).toHaveLength(1);
+      await expect(page.getByRole("status")).toHaveText(CHANGED);
+      await page.getByRole("link", { name: "Reload Fleet" }).click();
+      await expect(page.locator(".side-name")).toHaveText("second-user");
+      await expect(more).toBeVisible();
+      const hidden = page.locator("#hidden-hosts li");
+      await expect(hidden).toHaveCount(0);
+
+      // Hide and Unhide count for the session the page is drawn for, also
+      // from content that a refresh brought.
+      const swapped = async () => {
+        await page.waitForLoadState("load");
+        await tick(page);
+        await expect(page.locator(".main-in")).toHaveAttribute("data-live-swaps", "1");
+      };
+      await page.getByLabel("Search hosts").fill("zeus");
+      await swapped();
+      await more.click();
+      await page.getByText("Hide from Fleet").click();
+      await expect(hidden).toHaveCount(1);
+      await expect(more).toHaveCount(0);
+      await swapped();
+      await page.getByRole("button", { name: "Unhide zeus" }).click();
+      await expect(hidden).toHaveCount(0);
+      await expect(more).toBeVisible();
+      expect(posted).toHaveLength(3);
+
+      // A refresh finds the next sign-in. From then on the page reloads instead.
+      await signIn(other, "oidc-e2e");
+      await page.getByLabel("Search hosts").fill("zeus");
+      await tick(page);
+      await expect(page.locator("[data-refresh-failed]")).toContainText(CHANGED);
+      await expect(page.locator(".side-name")).toHaveText("second-user");
+      await more.click();
+      await Promise.all([page.waitForEvent("load"), page.getByText("Hide from Fleet").click()]);
+      expect(posted).toHaveLength(3);
+      await expect(page.locator(".side-name")).toHaveText("oidc-e2e-user");
+      await expect(more).toBeVisible();
+      // Only what this operator had hidden before.
+      await expect(hidden).toHaveCount(1);
+      await expect(hidden).toHaveAttribute("data-host-name", "departed");
+    });
   });
 
   // The shared server has no signed-in preferences. Model the form and both
@@ -1041,6 +1266,168 @@ test.describe("fleet page", () => {
     expect(await page.locator(".watch-grid").evaluate((node) => node.scrollLeft)).toBe(left);
   });
 
+  test("a refresh keeps the section that the arrow keys reached in a service strip", async ({ page }) => {
+    if (!phone(page)) await page.setViewportSize({ width: 1650, height: 900 });
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto(LAYOUT + "/?q=demeter");
+    const strip = page.locator('[data-host^="demeter "]:visible [data-service-strip]');
+    const tip = page.getByRole("tooltip");
+    await strip.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(tip).toHaveText("Network← 1 / 6 →");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
+    await expect(tip).toHaveText("Storage← 3 / 6 →");
+    await tick(page);
+    await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
+    await expect(strip).toBeFocused();
+    await expect(tip).toHaveText("Storage← 3 / 6 →");
+    await page.keyboard.press("ArrowRight");
+    await expect(tip).toHaveText("Maintenance← 4 / 6 →");
+
+    // A label dismissed by the reader stays away too.
+    await page.keyboard.press("Escape");
+    await expect(tip).toBeHidden();
+    await tick(page);
+    await expect(page.locator(".main-in")).toHaveAttribute("data-live-swaps", "2");
+    await page.clock.runFor(100);
+    await expect(strip).toBeFocused();
+    await expect(tip).toBeHidden();
+  });
+
+  test("a refresh keeps the section label that a tap opened", async ({ page }) => {
+    test.skip(!phone(page), "a tap opens it on a touch screen");
+    await page.clock.install();
+    await refreshedFleet(page);
+    await page.goto(LAYOUT + "/?q=demeter");
+    const strip = page.locator('[data-host^="demeter "]:visible [data-service-strip]');
+    const mark = strip.locator(".group-mark").nth(2);
+    const tip = page.getByRole("tooltip");
+    await mark.tap();
+    await expect(tip).toHaveText("Storage");
+    for (const swaps of ["1", "2"]) {
+      await tick(page);
+      await expect(page.locator(".main-in")).toHaveAttribute("data-live-swaps", swaps);
+      await page.clock.runFor(100);
+      await expect(tip).toHaveText("Storage");
+    }
+    await mark.tap();
+    await expect(tip).toBeHidden();
+    await tick(page);
+    await expect(page.locator(".main-in")).toHaveAttribute("data-live-swaps", "3");
+    await page.clock.runFor(100);
+    await expect(tip).toBeHidden();
+  });
+
+  test("the note of a failed refresh never covers the control in focus", async ({ page }) => {
+    // On a desktop, narrow enough for the note to reach the search field.
+    await page.setViewportSize({ width: phone(page) ? page.viewportSize().width : 960, height: 480 });
+    await page.clock.install();
+    await page.route((url) => url.pathname === "/", (route) =>
+      route.request().resourceType() === "fetch" ? route.abort() : route.continue());
+    const box = page.getByLabel("Search hosts");
+    const note = page.locator("[data-refresh-failed]");
+    // `cut` is how many pixels of the control the foot of the window hides.
+    const atFoot = (control, cut = -1) => control.evaluate((node, cut) =>
+      window.scrollBy(0, node.getBoundingClientRect().bottom - innerHeight - cut), cut);
+    const clear = async (control) => {
+      await expect(control).toBeFocused();
+      await expect(control).toBeInViewport({ ratio: 1 });
+      const { y, height } = await control.boundingBox();
+      expect(y + height).toBeLessThanOrEqual((await note.boundingBox()).y);
+    };
+    for (const cut of [4, -1]) {
+      await page.goto("/");
+      await box.fill("e");
+      await atFoot(box, cut);
+      await tick(page);
+      await expect(note).toBeVisible();
+      await clear(box);
+    }
+
+    // Focus that moves on to a control under the note scrolls clear of it too.
+    const more = page.getByRole("button", { name: "Actions for demeter" });
+    await atFoot(more);
+    await more.focus();
+    await clear(more);
+    // Also at the very end of the page.
+    const last = page.locator("details.handled summary");
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await last.focus();
+    await clear(last);
+
+    // A control that is clear of the note's place keeps the page still.
+    await page.reload();
+    await box.fill("e");
+    await box.evaluate((node) => node.scrollIntoView({ block: "start" }));
+    const top = await page.evaluate(() => window.scrollY);
+    await tick(page);
+    await expect(note).toBeVisible();
+    expect(await page.evaluate(() => window.scrollY)).toBe(top);
+
+    // So does a table with almost half of it below the window.
+    if (phone(page)) return;
+    await page.setViewportSize({ width: 1440, height: 480 });
+    await page.reload();
+    await box.fill("e");
+    const table = page.locator(".table-scroll:visible").first();
+    await table.evaluate((node) => node.focus({ preventScroll: true }));
+    await atFoot(table, (await table.boundingBox()).height / 2 - 4);
+    const read = await page.evaluate(() => window.scrollY);
+    await tick(page);
+    await expect(note).toBeVisible();
+    await expect(table).toBeFocused();
+    expect(await page.evaluate(() => window.scrollY)).toBe(read);
+  });
+
+  test("a page with nothing in use still reloads by itself each minute", async ({ page }) => {
+    await page.clock.install();
+    for (const path of [...PAGES, "/hosts/nobody"]) {
+      await page.goto(path);
+      const reloaded = page.waitForEvent("load");
+      // The reload can end the tick's own call into the page.
+      await tick(page).catch(() => {});
+      await reloaded;
+    }
+  });
+
+  test("the note leaves the search field clear when a phone keyboard lifts it", async ({ page }) => {
+    // No real keyboard here: a visual viewport that shrinks like under one.
+    await page.addInitScript(() => {
+      const view = Object.assign(new EventTarget(), { covered: 0, offsetLeft: 0, offsetTop: 0 });
+      Object.defineProperties(view, {
+        width: { get: () => window.innerWidth },
+        height: { get: () => window.innerHeight - view.covered },
+      });
+      Object.defineProperty(window, "visualViewport", { value: view });
+    });
+    await page.setViewportSize({ width: phone(page) ? page.viewportSize().width : 960, height: 480 });
+    await page.clock.install();
+    await page.route((url) => url.pathname === "/", (route) =>
+      route.request().resourceType() === "fetch" ? route.abort() : route.continue());
+    await page.goto("/");
+    const box = page.getByLabel("Search hosts");
+    const note = page.locator("[data-refresh-failed]");
+    await box.fill("e");
+    // Clear of the note now, and just above where the keyboard will end.
+    await box.evaluate((node) => window.scrollBy(0, node.getBoundingClientRect().bottom - 279));
+    await tick(page);
+    await expect(note).toBeVisible();
+    expect(Math.abs(await box.evaluate((node) => node.getBoundingClientRect().bottom) - 279)).toBeLessThanOrEqual(1);
+    await page.evaluate(() => {
+      window.visualViewport.covered = 200;
+      window.visualViewport.dispatchEvent(new Event("resize"));
+    });
+    const field = await box.boundingBox();
+    const over = await note.boundingBox();
+    expect(over.y + over.height).toBeLessThanOrEqual(280);
+    expect(field.y).toBeGreaterThanOrEqual(0);
+    expect(field.y + field.height).toBeLessThanOrEqual(over.y);
+    await expect(box).toBeFocused();
+  });
+
   test("a refresh that fails says so in view and keeps the page; the next one clears it", async ({ page }) => {
     await page.clock.install();
     await page.route((url) => url.pathname === "/", (route) =>
@@ -1153,14 +1540,15 @@ test.describe("fleet page", () => {
     });
   }
 
+  // A signed-in sidebar as the server draws it, marked with its session.
+  const markedFor = (mark) => (html) =>
+    html.replace("</aside>", `<form data-logout-form data-session-mark="${mark}" hidden></form></aside>`);
+
   test("Unhide from a page of an earlier sign-in reloads instead of posting", async ({ page }) => {
-    await page.addInitScript(() => {
-      window.__cookie = "__Host-pharos_logout_csrf=first";
-      Object.defineProperty(Document.prototype, "cookie", { get: () => window.__cookie, configurable: true });
-    });
+    let mark = "first";
     const form = '<form id="visibility" action="/fleet/visibility" method="post" hidden><input type="hidden" name="q" value=""></form>';
     // Drawn open, as the server draws it for a matching search.
-    const drawn = (html) => withHidden("ok")(html).replace('<p class="host-empty"', form + '<p class="host-empty"')
+    const drawn = (html) => withHidden("ok")(markedFor(mark)(html)).replace('<p class="host-empty"', form + '<p class="host-empty"')
       .replace('id="hidden-hosts">', 'id="hidden-hosts" open>')
       .replace('<span class="zeus-status">ok</span>', '<span class="zeus-status">ok</span><button form="visibility" type="submit" name="unhide" value="zeus">Unhide</button>');
     const posted = [];
@@ -1203,7 +1591,7 @@ test.describe("fleet page", () => {
     });
     await tick(page);
     await expect.poll(() => asked).toBe(1);
-    await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
+    mark = "second";
     release();
     await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed");
     await Promise.all([page.waitForEvent("load"), unhide.click()]);
@@ -1428,20 +1816,39 @@ test.describe("fleet page", () => {
     await expect(box).toBeInViewport();
   });
 
-  for (const [what, cookie] of [
-    ["is missing", () => ""],
-    ["is empty", () => "__Host-pharos_logout_csrf="],
-    ["cannot be read", () => { throw new DOMException("refused", "SecurityError"); }],
+  test("a search field whose edge alone was clipped comes back whole", async ({ page }) => {
+    await page.setViewportSize({ width: page.viewportSize().width, height: 480 });
+    await page.clock.install();
+    await refreshedFleet(page, {
+      edit: (html) => REFRESHED(html).replace('<form class="ptool" id="hosts"', '<div class="grown" style="height:40px"></div><form class="ptool" id="hosts"'),
+    });
+    await page.goto("/");
+    const box = page.getByLabel("Search hosts");
+    await box.fill("artem");
+    // Four pixels under the foot of the window: the text and caret still show.
+    await box.evaluate((node) => window.scrollBy(0, node.getBoundingClientRect().bottom - innerHeight - 4));
+    await expect(box).not.toBeInViewport({ ratio: 1 });
+    await tick(page);
+    await expect(page.locator(".grown")).toHaveCount(1);
+    await expect(box).toBeFocused();
+    await expect(box).toBeInViewport({ ratio: 1 });
+  });
+
+  const unmarked = (html) => html;
+  for (const [what, first, then] of [
+    ["another session", markedFor("first"), markedFor("second")],
+    ["no session", markedFor("first"), unmarked],
+    ["a session, after one without a login,", unmarked, markedFor("second")],
   ]) {
-    test(`signed in, a logout cookie that ${what} holds the swap`, async ({ page }) => {
-      await page.addInitScript(`Object.defineProperty(Document.prototype, "cookie", { get: ${cookie.toString()}, configurable: true });`);
+    test(`a fetched page drawn for ${what} is not swapped in`, async ({ page }) => {
+      let draw = first;
       await page.clock.install();
-      // A signed-in sidebar, as the server draws it, with its logout form.
-      await refreshedFleet(page, { drawn: (html) => html.replace("</aside>", '<form data-logout-form hidden></form></aside>') });
+      await refreshedFleet(page, { drawn: (html) => draw(html) });
       await page.goto("/");
       await page.getByLabel("Search hosts").fill("artem");
+      draw = then;
       await tick(page);
-      await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed");
+      await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed since this page loaded");
       await expect(page.locator(".top-sub")).toHaveText(SUB);
     });
   }
@@ -1472,27 +1879,11 @@ test.describe("fleet page", () => {
       });
     });
     await page.clock.install();
-    await refreshedFleet(page);
+    await refreshedFleet(page, { drawn: markedFor("first") });
     await page.goto("/");
     await page.getByLabel("Search hosts").fill("artem");
     await tick(page);
     await expect(page.locator(".top-sub")).toHaveText("Refreshed in place");
-  });
-
-  test("signing in again elsewhere is not swapped in", async ({ page }) => {
-    // The logout cookie is __Host- and needs https, so the page reads a stand-in.
-    await page.addInitScript(() => {
-      window.__cookie = "__Host-pharos_logout_csrf=first";
-      Object.defineProperty(Document.prototype, "cookie", { get: () => window.__cookie, configurable: true });
-    });
-    await page.clock.install();
-    await refreshedFleet(page);
-    await page.goto("/");
-    await page.getByLabel("Search hosts").fill("artem");
-    await page.evaluate(() => { window.__cookie = "__Host-pharos_logout_csrf=second"; });
-    await tick(page);
-    await expect(page.locator("[data-refresh-failed]")).toContainText("Your sign-in changed since this page loaded");
-    await expect(page.locator(".top-sub")).toHaveText(SUB);
   });
 
   test("a browser that refuses storage still runs the page", async ({ page }) => {

@@ -2197,5 +2197,7 @@ mod tests {
         let body = response.text().await.unwrap();
         assert!(body.contains("ares"));
         assert!(body.contains(&format!(r#"<style nonce="{nonce}""#)));
+        // Without a login there is no session to mark a page with.
+        assert!(!body.contains("session_mark") && !body.contains("data-session-mark"));
     }
 }

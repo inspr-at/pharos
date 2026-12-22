@@ -152,13 +152,15 @@ pub(super) fn document_head(base: &PublicBasePath, title: &str) -> String {
 }
 
 /// Double-submit logout: the runtime copies the CSRF cookie into the form.
+/// The mark tells the live refresh which session this page was drawn for.
 pub(super) fn account_html(base: &PublicBasePath, user: Option<&AuthUser>) -> String {
     let Some(user) = user else {
         return String::new();
     };
     format!(
-        r#"<div class="side-foot"><span class="side-user"><span class="side-avatar" aria-hidden="true"></span><span class="side-name">{name}</span></span><form class="side-logout-form" action="{logout}" method="post" data-logout-form><input type="hidden" name="csrf" value="" data-logout-csrf><button class="side-logout" type="submit" aria-label="Sign out" title="Sign out">{sign_out}</button></form></div>{LOGOUT_CSRF_RUNTIME}"#,
+        r#"<div class="side-foot"><span class="side-user"><span class="side-avatar" aria-hidden="true"></span><span class="side-name">{name}</span></span><form class="side-logout-form" action="{logout}" method="post" data-logout-form data-session-mark="{mark}"><input type="hidden" name="csrf" value="" data-logout-csrf><button class="side-logout" type="submit" aria-label="Sign out" title="Sign out">{sign_out}</button></form></div>{LOGOUT_CSRF_RUNTIME}"#,
         name = html_escape(&user.display_name),
+        mark = html_escape(&user.page_mark),
         logout = app_href(base, "/auth/logout"),
         sign_out = crate::icons::icon("sign-out", ""),
     )
@@ -253,10 +255,12 @@ pub(super) struct VisibilityForm {
     arrange: Option<String>,
     q: Option<String>,
     cve: Option<String>,
+    session_mark: Option<String>,
 }
 
 /// Browser-only, explicit and safe to repeat. Fetch Metadata is set by the
 /// browser even for ordinary HTML forms. Reject missing or cross-site context.
+/// A page outlives its sign-in, so also reject one drawn for another session.
 pub(super) async fn update_visibility(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -270,6 +274,18 @@ pub(super) async fn update_visibility(
         .is_none_or(|site| site != "same-origin")
     {
         return StatusCode::FORBIDDEN.into_response();
+    }
+    let query = FleetQuery {
+        arrange: Arrange::parse(form.arrange.as_deref()),
+        q: form.q.unwrap_or_default(),
+        cve: form.cve.filter(|id| !id.is_empty()),
+    };
+    let location = format!(
+        "{}#hosts",
+        crate::pages::fleet_location(&state.public_base_path, &query, query.cve.as_deref())
+    );
+    if !user.drew(form.session_mark.as_deref()) {
+        return auth::sign_in_changed(&state.public_base_path, &location);
     }
     let (host, hide) = match (form.hide, form.unhide) {
         (Some(name), None) => (name, true),
@@ -291,18 +307,7 @@ pub(super) async fn update_visibility(
         )
             .into_response();
     }
-    let query = FleetQuery {
-        arrange: Arrange::parse(form.arrange.as_deref()),
-        q: form.q.unwrap_or_default(),
-        cve: form.cve.filter(|id| !id.is_empty()),
-    };
-    let location =
-        crate::pages::fleet_location(&state.public_base_path, &query, query.cve.as_deref());
-    (
-        no_store_headers(),
-        Redirect::to(&format!("{location}#hosts")),
-    )
-        .into_response()
+    (no_store_headers(), Redirect::to(&location)).into_response()
 }
 
 pub(super) async fn home(
@@ -552,11 +557,13 @@ mod tests {
         let user = AuthUser {
             operator_ref: String::new(),
             display_name: "<operator>".to_string(),
+            page_mark: "page-mark".to_string(),
         };
         let html = account_html(&PublicBasePath::parse("/pharos").unwrap(), Some(&user));
         assert!(html.contains("&lt;operator&gt;"));
         assert!(html.contains(r#"action="/pharos/auth/logout""#));
         assert!(html.contains("data-logout-csrf"));
+        assert!(html.contains(r#"data-session-mark="page-mark""#));
         assert!(account_html(&PublicBasePath::root(), None).is_empty());
     }
 

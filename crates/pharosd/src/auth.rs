@@ -188,6 +188,19 @@ impl RateWindow {
 pub struct AuthUser {
     pub(crate) operator_ref: String,
     pub display_name: String,
+    /// Drawn into this session's pages and forms, to tell them from the pages
+    /// of another sign-in in the same browser. It opens nothing.
+    pub(crate) page_mark: String,
+}
+
+impl AuthUser {
+    /// Whether a form with this mark comes from a page drawn for this session.
+    pub(crate) fn drew(&self, mark: Option<&str>) -> bool {
+        mark.is_some_and(|mark| {
+            !mark.is_empty()
+                && constant_time_equal(&secret_hash(mark), &secret_hash(&self.page_mark))
+        })
+    }
 }
 
 struct LoginIdentity {
@@ -199,6 +212,8 @@ struct LoginIdentity {
 struct Session {
     subject: String,
     display_name: String,
+    /// Random and unrelated to the session cookie or the logout CSRF value.
+    page_mark: String,
     expires: i64,
 }
 
@@ -680,6 +695,7 @@ impl Auth {
             .map(|session| AuthUser {
                 operator_ref: operator_ref_from_principal(self.issuer.as_str(), &session.subject),
                 display_name: session.display_name.clone(),
+                page_mark: session.page_mark.clone(),
             })
     }
 }
@@ -1676,6 +1692,7 @@ pub async fn callback(
         Session {
             subject: identity.subject.as_str().to_string(),
             display_name: identity.display_name,
+            page_mark: CsrfToken::new_random().secret().clone(),
             expires: now() + SESSION_TTL_SECS,
         },
         MAX_SESSIONS,
@@ -1763,6 +1780,22 @@ fn forbidden(public_base_path: &PublicBasePath) -> Response {
         .into_response()
 }
 
+/// The form came from a page of another sign-in, so it speaks for someone else.
+pub(crate) fn sign_in_changed(public_base_path: &PublicBasePath, reload: &str) -> Response {
+    let html = auth_page(
+        public_base_path,
+        AuthPage {
+            title: "Sign-in changed",
+            status: Some("Your sign-in changed since this page loaded."),
+            lead: "Nothing was changed. Reload Fleet to go on.",
+            action_href: reload,
+            action: "Reload Fleet",
+            note: None,
+        },
+    );
+    (StatusCode::CONFLICT, no_store_headers(), Html(html)).into_response()
+}
+
 #[derive(serde::Deserialize)]
 pub struct LogoutForm {
     csrf: String,
@@ -1828,6 +1861,7 @@ pub async fn logged_out(State(auth): State<AuthState>) -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Path;
     use axum::routing::{get, post};
     use axum::{middleware, Json, Router};
     use rand::rngs::OsRng;
@@ -1844,6 +1878,8 @@ mod tests {
         signing_key: Arc<RsaPrivateKey>,
         nonce: Arc<Mutex<Option<String>>>,
         token_mode: Arc<Mutex<MockTokenMode>>,
+        /// Who signs in next: "<person>-subject", shown as "<person>-user".
+        person: Arc<Mutex<String>>,
     }
 
     struct MockOidcServer {
@@ -1906,14 +1942,15 @@ mod tests {
             "typ": "JWT"
         });
         let issued_at = now();
+        let person = provider.person.lock().unwrap().clone();
         let claims = serde_json::json!({
             "iss": provider.issuer,
-            "sub": "oidc-e2e-subject",
+            "sub": format!("{person}-subject"),
             "aud": "pharos-oidc-e2e",
             "exp": issued_at + 300,
             "iat": issued_at,
             "nonce": nonce,
-            "preferred_username": "oidc-e2e-user",
+            "preferred_username": format!("{person}-user"),
             "email": "oidc-e2e@example.invalid",
             "email_verified": true
         });
@@ -1973,10 +2010,11 @@ mod tests {
         }
     }
 
-    async fn mock_userinfo() -> Json<serde_json::Value> {
+    async fn mock_userinfo(State(provider): State<MockOidcProvider>) -> Json<serde_json::Value> {
+        let person = provider.person.lock().unwrap().clone();
         Json(serde_json::json!({
-            "sub": "oidc-e2e-subject",
-            "preferred_username": "oidc-e2e-user",
+            "sub": format!("{person}-subject"),
+            "preferred_username": format!("{person}-user"),
             "email": "oidc-e2e@example.invalid",
             "email_verified": true
         }))
@@ -1996,6 +2034,7 @@ mod tests {
             signing_key: Arc::new(RsaPrivateKey::new(&mut OsRng, 2048).unwrap()),
             nonce: Arc::new(Mutex::new(None)),
             token_mode: Arc::new(Mutex::new(MockTokenMode::Success)),
+            person: Arc::new(Mutex::new("oidc-e2e".to_string())),
         };
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(mock_discovery))
@@ -2189,8 +2228,19 @@ mod tests {
         response_cookie(&callback_response, SESSION_COOKIE).unwrap()
     }
 
-    fn mock_operator(auth: &AuthState) -> String {
-        operator_ref_from_principal(auth.human().unwrap().issuer.as_str(), "oidc-e2e-subject")
+    fn mock_operator(auth: &AuthState, person: &str) -> String {
+        operator_ref_from_principal(
+            auth.human().unwrap().issuer.as_str(),
+            &format!("{person}-subject"),
+        )
+    }
+
+    /// The mark in the page's preferences form.
+    fn drawn_mark(page: &str) -> String {
+        page.split_once(r#"name="session_mark" value=""#)
+            .and_then(|(_, tail)| tail.split_once('"'))
+            .map(|(mark, _)| mark.to_string())
+            .expect("a signed-in Fleet carries its session's mark")
     }
 
     #[tokio::test]
@@ -2349,11 +2399,15 @@ mod tests {
                 .post(&url)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         };
+        let fleet = client
+            .get(format!("{base}/"))
+            .header(header::COOKIE, &cookie);
+        let mark = drawn_mark(&fleet.send().await.unwrap().text().await.unwrap());
         let action = |body: &'static str| {
             post()
                 .header(header::COOKIE, &cookie)
                 .header("sec-fetch-site", "same-origin")
-                .body(body)
+                .body(format!("session_mark={mark}&{body}"))
         };
         assert_eq!(
             post().body("hide=hermes").send().await.unwrap().status(),
@@ -2386,7 +2440,7 @@ mod tests {
             action("hide=absent").send().await.unwrap().status(),
             StatusCode::NOT_FOUND
         );
-        let owner = mock_operator(&auth);
+        let owner = mock_operator(&auth, "oidc-e2e");
         for operator in [owner.as_str(), "other"] {
             visibility.set_hidden(operator, "absent", true).unwrap();
         }
@@ -2466,6 +2520,113 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    /// PHAROS-367: a page stays open while someone else signs in. What it posts
+    /// must not count for them, and a new sign-in of its own operator is told too.
+    #[tokio::test]
+    async fn a_preference_counts_only_from_a_page_of_the_session_that_posts_it() {
+        let (provider, server) = start_mock_oidc().await;
+        let auth = auth_for_provider(&provider).await;
+        let state = crate::AppState {
+            auth: auth.clone(),
+            ..crate::tests::report_test_state()
+        };
+        let visibility = state.visibility.clone();
+        let (first, second) = (
+            mock_operator(&auth, "oidc-e2e"),
+            mock_operator(&auth, "second"),
+        );
+        for operator in [&first, &second] {
+            visibility.set_hidden(operator, "departed", true).unwrap();
+        }
+        let hides = |operator: &str| visibility.hidden(operator).unwrap().contains("departed");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = crate::routes::build_router(state);
+        let app_task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let fleet = async |cookie: &str| {
+            let request = client.get(&base).header(header::COOKIE, cookie);
+            request.send().await.unwrap().text().await.unwrap()
+        };
+        let unhide = async |cookie: &str, mark: Option<&str>| {
+            let mut form = vec![("unhide", "departed"), ("arrange", "name"), ("q", "a&\"b")];
+            form.extend(mark.map(|mark| ("session_mark", mark)));
+            client
+                .post(format!("{base}/fleet/visibility"))
+                .header(header::COOKIE, cookie)
+                .header("sec-fetch-site", "same-origin")
+                .form(&form)
+                .send()
+                .await
+                .unwrap()
+        };
+
+        // Two sessions of the first operator, then one of the second.
+        let signed_in = sign_in_through_provider(&auth, &provider).await;
+        let earlier = response_cookie(&signed_in, SESSION_COOKIE).unwrap();
+        let logout_csrf = response_cookie(&signed_in, LOGOUT_CSRF_COOKIE).unwrap();
+        let later = signed_in_cookie(&auth, &provider).await;
+        *provider.person.lock().unwrap() = "second".to_string();
+        let other = signed_in_cookie(&auth, &provider).await;
+
+        let page = fleet(&earlier).await;
+        let mark = drawn_mark(&page);
+        assert!(page.contains(&format!(r#"data-session-mark="{mark}""#)));
+        assert_eq!(mark, drawn_mark(&fleet(&earlier).await), "one per session");
+        let (later_mark, other_mark) = (
+            drawn_mark(&fleet(&later).await),
+            drawn_mark(&fleet(&other).await),
+        );
+        assert!(mark != later_mark && mark != other_mark && later_mark != other_mark);
+        // The mark is neither credential, and the page carries neither.
+        for pair in [&earlier, &logout_csrf] {
+            let (_, value) = pair.split_once('=').unwrap();
+            assert!(!page.contains(value));
+            let digest = format!("{:x}", Sha256::digest(value.as_bytes()));
+            assert!(!page.contains(&digest));
+        }
+
+        let (_, session_id) = other.split_once('=').unwrap();
+        for (cookie, sent) in [
+            (&other, Some(mark.as_str())),
+            (&later, Some(mark.as_str())),
+            (&earlier, Some(later_mark.as_str())),
+            (&other, Some(session_id)),
+            (&other, Some("wrong")),
+            (&other, Some("")),
+            (&other, None),
+        ] {
+            let refused = unhide(cookie, sent).await;
+            assert_eq!(refused.status(), StatusCode::CONFLICT);
+            assert!(refused.headers()[header::CACHE_CONTROL]
+                .to_str()
+                .unwrap()
+                .contains("no-store"));
+            let answer = refused.text().await.unwrap();
+            assert!(answer.contains("Your sign-in changed since this page loaded."));
+            // Reloading keeps the arrangement and the search.
+            assert!(answer.contains(r#"href="/?arrange=name&amp;q=a%26%22b#hosts">Reload Fleet<"#));
+            assert!(!answer.contains("departed") && !answer.contains(&other_mark));
+            assert!(hides(&first) && hides(&second));
+        }
+
+        let accepted = unhide(&other, Some(&other_mark)).await;
+        assert_eq!(accepted.status(), StatusCode::SEE_OTHER);
+        assert!(hides(&first) && !hides(&second));
+        // Another sign-in does not end the first page's own session.
+        let accepted = unhide(&earlier, Some(&mark)).await;
+        assert_eq!(accepted.status(), StatusCode::SEE_OTHER);
+        assert!(!hides(&first));
+
+        app_task.abort();
+        server.shutdown().await;
+    }
+
     async fn auth_with_policy(provider: &MockOidcProvider, allowed: &str) -> AuthState {
         let mut config = AuthConfig::from_values(
             false,
@@ -2518,11 +2679,14 @@ mod tests {
         };
         state
             .visibility
-            .set_hidden(&mock_operator(&auth), "departed", true)
+            .set_hidden(&mock_operator(&auth, "oidc-e2e"), "departed", true)
             .unwrap();
         let app = crate::routes::build_router(state).route(
-            "/fixture/sign-in",
-            get(move || async move { sign_in_through_provider(&auth, &provider).await }),
+            "/fixture/sign-in/{person}",
+            get(move |Path(person): Path<String>| async move {
+                *provider.person.lock().unwrap() = person;
+                sign_in_through_provider(&auth, &provider).await
+            }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         println!("http://{}", listener.local_addr().unwrap());

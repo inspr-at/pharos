@@ -827,7 +827,7 @@ fn host_actions() -> String {
 <button type="button" data-copy="tailnet">{copy}Copy tailnet IP<span></span></button>
 <button type="button" data-copy="lan">{copy}Copy LAN IP<span></span></button>
 <button type="button" data-copy="public">{copy}Copy public IP<span></span></button>
-<div class="manual-copy"><span role="status"></span><input type="text" aria-label="Copy manually" readonly hidden></div>
+<div class="manual-copy"><span class="more-below" aria-hidden="true">More actions below</span><span role="status"></span><input type="text" aria-label="Copy manually" readonly hidden></div>
 <div data-hide-action hidden><hr><button disabled type="submit" form="visibility" name="hide">{hide}Hide from Fleet</button></div>
 </div></template>"#,
         more = icon("more", ""),
@@ -1809,8 +1809,18 @@ fn fleet_html(
     };
 
     let preferences = if view.hidden.is_some() {
+        // The form speaks for the session this page is drawn for. Autocomplete is
+        // off so that no browser restores an earlier session's mark on a reload.
+        let mark = user
+            .map(|user| {
+                format!(
+                    r#"<input type="hidden" name="session_mark" value="{}">"#,
+                    e(&user.page_mark)
+                )
+            })
+            .unwrap_or_default();
         format!(
-            r#"<form id="visibility" action="{}" method="post" hidden>{keep_cve}<input type="hidden" name="arrange" value="{}"><input type="hidden" name="q" value="{}"></form>"#,
+            r#"<form id="visibility" action="{}" method="post" autocomplete="off" hidden>{mark}{keep_cve}<input type="hidden" name="arrange" value="{}"><input type="hidden" name="q" value="{}"></form>"#,
             href(base, "/fleet/visibility"),
             query.arrange.value(),
             e(&query.q)
@@ -3159,6 +3169,7 @@ mod tests {
         let user = AuthUser {
             display_name: "Operator".into(),
             operator_ref: String::new(),
+            page_mark: "page-mark".into(),
         };
         assert_eq!(fleet_counts(&view).affected, 1);
         assert!(!fleet_page(&view).contains("hide-host"));
@@ -3185,6 +3196,9 @@ mod tests {
             };
             let html = render_fleet(&base, Some(&user), &view, &query);
             assert!(html.contains(r#"action="/pharos/fleet/visibility""#));
+            // The form speaks for the session this page was drawn for.
+            let mark = r#"<input type="hidden" name="session_mark" value="page-mark">"#;
+            assert_eq!(html.matches(mark).count(), 1);
             assert!(html.contains("Hidden hosts (2)"));
             assert!(html.contains("1 with critical CVEs"));
             assert!(html.contains("1 without contact") && html.contains("1 in contact"));
@@ -3672,6 +3686,7 @@ mod tests {
         let user = AuthUser {
             operator_ref: String::new(),
             display_name: "operator".to_string(),
+            page_mark: "page-mark".to_string(),
         };
         let page = render_fleet(
             &PublicBasePath::root(),
@@ -3717,6 +3732,7 @@ mod tests {
         let user = AuthUser {
             operator_ref: String::new(),
             display_name: "operator".to_string(),
+            page_mark: "page-mark".to_string(),
         };
         let base = PublicBasePath::root();
         let pages = [
