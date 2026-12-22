@@ -2664,6 +2664,8 @@ mod tests {
         };
         let (earlier, earlier_csrf, earlier_mark) = sign_in().await;
         *provider.person.lock().unwrap() = "second".to_string();
+        // The mark stands for the sign-in, not for the person.
+        let (_, _, same_person_mark) = sign_in().await;
         let (headers, csrf, mark) = sign_in().await;
         let sign_out = async |csrf: &str, mark: Option<&str>| {
             let form = LogoutForm {
@@ -2678,6 +2680,7 @@ mod tests {
         for (csrf, mark) in [
             (&csrf, Some(earlier_mark.as_str())),
             (&earlier_csrf, Some(earlier_mark.as_str())),
+            (&csrf, Some(same_person_mark.as_str())),
             (&csrf, Some("")),
             (&csrf, None),
         ] {
@@ -2702,6 +2705,16 @@ mod tests {
         // Nobody is signed in any more: an old page may still clear the cookies.
         let cleared = sign_out(&csrf, Some(&earlier_mark)).await;
         assert_eq!(cleared.status(), StatusCode::SEE_OTHER);
+        for name in [SESSION_COOKIE, LOGOUT_CSRF_COOKIE] {
+            assert!(cleared
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .any(
+                    |value| value.starts_with(&format!("{name}=;")) && value.contains("Max-Age=0")
+                ));
+        }
 
         server.shutdown().await;
     }
