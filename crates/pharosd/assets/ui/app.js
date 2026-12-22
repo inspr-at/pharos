@@ -676,7 +676,8 @@
 
     // The reasons a full reload would wait that this refresh can keep.
     const wanted = () =>
-      document.activeElement === input || document.activeElement?.matches(HOST_TRIGGER + ", .fleet-label .hostname") ||
+      document.activeElement === input ||
+      document.activeElement?.matches(HOST_TRIGGER + ", .fleet-label .hostname, [data-service-strip]") ||
       input.value.trim() !== "" || choice !== null ||
       Boolean(content.querySelector("details[open]"));
     const selectedRange = () => {

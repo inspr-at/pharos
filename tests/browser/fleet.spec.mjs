@@ -1266,11 +1266,11 @@ test.describe("fleet page", () => {
     expect(await page.locator(".watch-grid").evaluate((node) => node.scrollLeft)).toBe(left);
   });
 
-  test("a refresh keeps the section that the arrow keys reached in a service strip", async ({ page }) => {
+  for (const path of ["/?q=demeter", "/"]) test(`a refresh keeps the section that the arrow keys reached in a service strip, on ${path}`, async ({ page }) => {
     if (!phone(page)) await page.setViewportSize({ width: 1650, height: 900 });
     await page.clock.install();
     await refreshedFleet(page);
-    await page.goto(LAYOUT + "/?q=demeter");
+    await page.goto(LAYOUT + path);
     const strip = page.locator('[data-host^="demeter "]:visible [data-service-strip]');
     const tip = page.getByRole("tooltip");
     await strip.focus();
@@ -1297,11 +1297,11 @@ test.describe("fleet page", () => {
     await expect(tip).toBeHidden();
   });
 
-  test("a refresh keeps the section label that a tap opened", async ({ page }) => {
+  for (const path of ["/?q=demeter", "/"]) test(`a refresh keeps the section label that a tap opened, on ${path}`, async ({ page }) => {
     test.skip(!phone(page), "a tap opens it on a touch screen");
     await page.clock.install();
     await refreshedFleet(page);
-    await page.goto(LAYOUT + "/?q=demeter");
+    await page.goto(LAYOUT + path);
     const strip = page.locator('[data-host^="demeter "]:visible [data-service-strip]');
     const mark = strip.locator(".group-mark").nth(2);
     const tip = page.getByRole("tooltip");
