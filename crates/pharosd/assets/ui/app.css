@@ -461,7 +461,7 @@ tr.hl .hostname { text-decoration:underline 2px var(--accent); text-underline-of
    Sticky counts from inside the panel's padding, so step over that: 32px row, 4px gap. */
 .host-actions .more-below { display:none; }
 .host-actions[data-more] { scroll-padding-bottom:36px; }
-.host-actions[data-more] .manual-copy { position:sticky; bottom:calc(-1 * var(--pad)); background:var(--surface); box-shadow:0 -1px var(--line); }
+.host-actions[data-more] .manual-copy { position:sticky; bottom:calc(-1 * var(--pad)); background:linear-gradient(var(--line) 0 0) top/100% 1px no-repeat var(--surface); }
 .host-actions[data-more] .more-below { display:block; }
 .host-actions[data-more] [role=status] { position:absolute; width:1px; clip-path:inset(50%); }
 .host-actions input {

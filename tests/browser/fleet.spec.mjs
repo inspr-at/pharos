@@ -1371,7 +1371,7 @@ test.describe("fleet page", () => {
     if (phone(page)) return;
     await page.setViewportSize({ width: 1440, height: 480 });
     await page.reload();
-    await box.fill("e");
+    await box.fill("demeter");
     const table = page.locator(".table-scroll:visible").first();
     await table.evaluate((node) => node.focus({ preventScroll: true }));
     await atFoot(table, (await table.boundingBox()).height / 2 - 4);
