@@ -1781,13 +1781,17 @@ fn forbidden(public_base_path: &PublicBasePath) -> Response {
 }
 
 /// The form came from a page of another sign-in, so it speaks for someone else.
-pub(crate) fn sign_in_changed(public_base_path: &PublicBasePath, reload: &str) -> Response {
+pub(crate) fn sign_in_changed(
+    public_base_path: &PublicBasePath,
+    lead: &str,
+    reload: &str,
+) -> Response {
     let html = auth_page(
         public_base_path,
         AuthPage {
             title: "Sign-in changed",
             status: Some("Your sign-in changed since this page loaded."),
-            lead: "Nothing was changed. Reload Fleet to go on.",
+            lead,
             action_href: reload,
             action: "Reload Fleet",
             note: None,
@@ -1799,15 +1803,29 @@ pub(crate) fn sign_in_changed(public_base_path: &PublicBasePath, reload: &str) -
 #[derive(serde::Deserialize)]
 pub struct LogoutForm {
     csrf: String,
+    session_mark: Option<String>,
 }
 
 /// `POST /auth/logout` — verify the double-submit CSRF value, drop the session,
-/// and clear the host-only cookies.
+/// and clear the host-only cookies. The cookies belong to the latest sign-in,
+/// also while an earlier page is still loading, so only a page drawn for this
+/// session may end it.
 pub async fn logout(
     State(auth): State<AuthState>,
     headers: HeaderMap,
     Form(form): Form<LogoutForm>,
 ) -> Response {
+    if auth
+        .human()
+        .and_then(|human| human.current_user(&headers))
+        .is_some_and(|user| !user.drew(form.session_mark.as_deref()))
+    {
+        return sign_in_changed(
+            &auth.public_base_path,
+            "Nobody was signed out. Reload Fleet to go on.",
+            &auth.public_base_path.href("/"),
+        );
+    }
     let Some(cookie_csrf) = cookie(&headers, LOGOUT_CSRF_COOKIE) else {
         return (StatusCode::FORBIDDEN, "logout CSRF check failed").into_response();
     };
@@ -2237,7 +2255,8 @@ mod tests {
 
     /// The mark in the page's preferences form.
     fn drawn_mark(page: &str) -> String {
-        page.split_once(r#"name="session_mark" value=""#)
+        page.split_once(r#"action="/fleet/visibility""#)
+            .and_then(|(_, form)| form.split_once(r#"name="session_mark" value=""#))
             .and_then(|(_, tail)| tail.split_once('"'))
             .map(|(mark, _)| mark.to_string())
             .expect("a signed-in Fleet carries its session's mark")
@@ -2627,6 +2646,66 @@ mod tests {
         server.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn only_a_page_of_this_sign_in_can_end_it() {
+        let (provider, server) = start_mock_oidc().await;
+        let auth = auth_for_provider(&provider).await;
+        let sign_in = async || {
+            let signed_in = sign_in_through_provider(&auth, &provider).await;
+            let session = response_cookie(&signed_in, SESSION_COOKIE).unwrap();
+            let csrf = response_cookie(&signed_in, LOGOUT_CSRF_COOKIE).unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::COOKIE,
+                format!("{session}; {csrf}").parse().unwrap(),
+            );
+            let mark = auth.human_user(&headers).unwrap().page_mark;
+            (headers, csrf.split_once('=').unwrap().1.to_string(), mark)
+        };
+        let (earlier, earlier_csrf, earlier_mark) = sign_in().await;
+        *provider.person.lock().unwrap() = "second".to_string();
+        let (headers, csrf, mark) = sign_in().await;
+        let sign_out = async |csrf: &str, mark: Option<&str>| {
+            let form = LogoutForm {
+                csrf: csrf.to_string(),
+                session_mark: mark.map(str::to_string),
+            };
+            logout(State(auth.clone()), headers.clone(), Form(form)).await
+        };
+
+        // The first operator's page: it read the CSRF cookie either before the
+        // second sign-in or, because it was still loading, after it.
+        for (csrf, mark) in [
+            (&csrf, Some(earlier_mark.as_str())),
+            (&earlier_csrf, Some(earlier_mark.as_str())),
+            (&csrf, Some("")),
+            (&csrf, None),
+        ] {
+            let refused = sign_out(csrf, mark).await;
+            assert_eq!(refused.status(), StatusCode::CONFLICT);
+            assert!(!refused.headers().contains_key(header::SET_COOKIE));
+            let body = axum::body::to_bytes(refused.into_body(), usize::MAX);
+            let page = String::from_utf8(body.await.unwrap().to_vec()).unwrap();
+            assert!(page.contains("Nobody was signed out. Reload Fleet to go on."));
+            assert!(page.contains(r#"href="/">Reload Fleet<"#));
+            assert!(auth.human_user(&headers).is_some());
+        }
+        // The mark does not replace the CSRF check.
+        let forged = sign_out(&earlier_csrf, Some(&mark)).await;
+        assert_eq!(forged.status(), StatusCode::FORBIDDEN);
+        assert!(auth.human_user(&headers).is_some());
+
+        let left = sign_out(&csrf, Some(&mark)).await;
+        assert_eq!(left.status(), StatusCode::SEE_OTHER);
+        assert!(auth.human_user(&headers).is_none());
+        assert!(auth.human_user(&earlier).is_some());
+        // Nobody is signed in any more: an old page may still clear the cookies.
+        let cleared = sign_out(&csrf, Some(&earlier_mark)).await;
+        assert_eq!(cleared.status(), StatusCode::SEE_OTHER);
+
+        server.shutdown().await;
+    }
+
     async fn auth_with_policy(provider: &MockOidcProvider, allowed: &str) -> AuthState {
         let mut config = AuthConfig::from_values(
             false,
@@ -2871,6 +2950,7 @@ mod tests {
             .human_user(&session_headers)
             .expect("OIDC callback creates a session");
         assert_eq!(user.display_name, "oidc-e2e-user");
+        let session_mark = Some(user.page_mark);
 
         let logout_csrf_cookie = response_cookie(&callback_response, LOGOUT_CSRF_COOKIE).unwrap();
         let logout_csrf = logout_csrf_cookie
@@ -2889,6 +2969,7 @@ mod tests {
             logout_headers.clone(),
             Form(LogoutForm {
                 csrf: "wrong".to_string(),
+                session_mark: session_mark.clone(),
             }),
         )
         .await;
@@ -2900,6 +2981,7 @@ mod tests {
             logout_headers,
             Form(LogoutForm {
                 csrf: logout_csrf.to_string(),
+                session_mark,
             }),
         )
         .await;
@@ -3371,6 +3453,7 @@ mod tests {
             HeaderMap::new(),
             Form(LogoutForm {
                 csrf: "csrf-fixture".to_string(),
+                session_mark: None,
             }),
         )
         .await;
@@ -3388,6 +3471,7 @@ mod tests {
             headers.clone(),
             Form(LogoutForm {
                 csrf: "wrong".to_string(),
+                session_mark: None,
             }),
         )
         .await;
@@ -3398,6 +3482,7 @@ mod tests {
             headers,
             Form(LogoutForm {
                 csrf: "csrf-fixture".to_string(),
+                session_mark: None,
             }),
         )
         .await;

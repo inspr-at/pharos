@@ -3198,7 +3198,12 @@ mod tests {
             assert!(html.contains(r#"action="/pharos/fleet/visibility""#));
             // The form speaks for the session this page was drawn for.
             let mark = r#"<input type="hidden" name="session_mark" value="page-mark">"#;
-            assert_eq!(html.matches(mark).count(), 1);
+            let (side, main) = html
+                .split_once(r#"action="/pharos/fleet/visibility""#)
+                .unwrap();
+            assert_eq!(main.matches(mark).count(), 1);
+            // And so does Sign out.
+            assert_eq!(side.matches(mark).count(), 1);
             assert!(html.contains("Hidden hosts (2)"));
             assert!(html.contains("1 with critical CVEs"));
             assert!(html.contains("1 without contact") && html.contains("1 in contact"));

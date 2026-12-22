@@ -152,13 +152,14 @@ pub(super) fn document_head(base: &PublicBasePath, title: &str) -> String {
 }
 
 /// Double-submit logout: the runtime copies the CSRF cookie into the form.
-/// The mark tells the live refresh which session this page was drawn for.
+/// The mark tells the live refresh, and the server on sign-out, which session
+/// this page was drawn for.
 pub(super) fn account_html(base: &PublicBasePath, user: Option<&AuthUser>) -> String {
     let Some(user) = user else {
         return String::new();
     };
     format!(
-        r#"<div class="side-foot"><span class="side-user"><span class="side-avatar" aria-hidden="true"></span><span class="side-name">{name}</span></span><form class="side-logout-form" action="{logout}" method="post" data-logout-form data-session-mark="{mark}"><input type="hidden" name="csrf" value="" data-logout-csrf><button class="side-logout" type="submit" aria-label="Sign out" title="Sign out">{sign_out}</button></form></div>{LOGOUT_CSRF_RUNTIME}"#,
+        r#"<div class="side-foot"><span class="side-user"><span class="side-avatar" aria-hidden="true"></span><span class="side-name">{name}</span></span><form class="side-logout-form" action="{logout}" method="post" data-logout-form data-session-mark="{mark}"><input type="hidden" name="session_mark" value="{mark}"><input type="hidden" name="csrf" value="" data-logout-csrf><button class="side-logout" type="submit" aria-label="Sign out" title="Sign out">{sign_out}</button></form></div>{LOGOUT_CSRF_RUNTIME}"#,
         name = html_escape(&user.display_name),
         mark = html_escape(&user.page_mark),
         logout = app_href(base, "/auth/logout"),
@@ -285,7 +286,11 @@ pub(super) async fn update_visibility(
         crate::pages::fleet_location(&state.public_base_path, &query, query.cve.as_deref())
     );
     if !user.drew(form.session_mark.as_deref()) {
-        return auth::sign_in_changed(&state.public_base_path, &location);
+        return auth::sign_in_changed(
+            &state.public_base_path,
+            "Nothing was changed. Reload Fleet to go on.",
+            &location,
+        );
     }
     let (host, hide) = match (form.hide, form.unhide) {
         (Some(name), None) => (name, true),
@@ -564,6 +569,7 @@ mod tests {
         assert!(html.contains(r#"action="/pharos/auth/logout""#));
         assert!(html.contains("data-logout-csrf"));
         assert!(html.contains(r#"data-session-mark="page-mark""#));
+        assert!(html.contains(r#"name="session_mark" value="page-mark""#));
         assert!(account_html(&PublicBasePath::root(), None).is_empty());
     }
 
