@@ -1,5 +1,9 @@
 # Pharos Changelog
 
+## 261222071525.0.0 - 2026-12-22
+
+- Hiding and unhiding a host now counts only for the person whose page it is: if somebody else has signed in to the same browser since, the server refuses the click and nothing is hidden or shown for them. The host menu tells you when it continues further down, the note about a failed refresh stays clear of the control you are using, and the minute refresh keeps the service section you had reached. A copy that fails late no longer moves your focus (PHAROS-367).
+
 ## 261221205824.0.0 - 2026-12-21
 
 - Hidden hosts tell more of the truth: an always-on host that went offline is flagged as a contact problem rather than grey like a sleeping laptop, and a hidden host whose CVE status cannot be checked still counts as can't-check. Operators can still unhide hosts that are no longer in inventory. A damaged visibility file is reported with its path and cause, and keyboard focus stays on the right hidden host across the minute refresh (PHAROS-367).
