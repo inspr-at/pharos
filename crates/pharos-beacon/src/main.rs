@@ -6713,6 +6713,7 @@ mod tests {
             let work = root.join("work");
             let remote = root.join("remote.git");
             let checkout = root.join("checkout");
+            std::fs::create_dir(&root).expect("create a root of its own");
             std::fs::create_dir_all(&work).expect("create work tree");
             std::fs::create_dir_all(&remote).expect("create remote");
             test_git(&remote, &["init", "--bare", "--initial-branch=main"]);
@@ -6964,7 +6965,7 @@ mod tests {
         let reference = root.join("reference.git");
         let health = root.join("health");
         let clone = reference.join("objects");
-        std::fs::create_dir_all(&root).expect("create root");
+        std::fs::create_dir(&root).expect("create a root of its own");
         create_reference_dir(&reference).expect("create clone");
         std::fs::write(reference.join("HEAD"), "ref: refs/heads/main\n").expect("create HEAD");
         std::fs::create_dir(&clone).expect("fill clone");
@@ -7027,7 +7028,8 @@ mod tests {
             LOCK_FIXTURE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let other = root.join("other");
-        std::fs::create_dir_all(&other).expect("create other directory");
+        std::fs::create_dir(&root).expect("create a root of its own");
+        std::fs::create_dir(&other).expect("create other directory");
         std::fs::write(other.join("HEAD"), "theirs").expect("create other file");
         let linked = root.join("linked");
         std::os::unix::fs::symlink(&other, &linked).expect("link");
