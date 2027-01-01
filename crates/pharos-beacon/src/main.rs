@@ -730,6 +730,7 @@ fn write_health_reclaiming_space(
         std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
     );
     if !full
+        || !owns_reference_repo(reference_dir)
         || !reference_dir.join("HEAD").is_file()
         || !shares_filesystem(health_path.parent(), reference_dir)
         || !discard_reference_repo(reference_dir)
@@ -2130,6 +2131,18 @@ fn pause_reference_repo(reference_dir: &Path) {
     }
 }
 
+/// Systems clear files out of `/tmp` that nobody has used for some days. Git
+/// reads the clone's own files, the mark is only looked at; without it the
+/// beacon would no longer know its clone. Its time of change stays: that is
+/// when the clone began.
+fn keep_mark_from_ageing(reference_dir: &Path) {
+    let used = std::fs::FileTimes::new().set_accessed(SystemTime::now());
+    let _ = OpenOptions::new()
+        .write(true)
+        .open(reference_dir.join(REFERENCE_REPO_MARK))
+        .and_then(|mark| mark.set_times(used));
+}
+
 /// Whether the clone is there and small enough to go on with. One above the
 /// limit is removed; if it got there within a single pause it would only do so
 /// again, so the comparison rests first.
@@ -2160,6 +2173,7 @@ fn prepare_reference_repo(reference_dir: &Path) -> Option<()> {
         }
         let _ = std::fs::remove_file(&pause);
         if keep_reference_repo(reference_dir) {
+            keep_mark_from_ageing(reference_dir);
             return Some(());
         }
     } else {
@@ -6761,8 +6775,14 @@ mod tests {
             File::options()
                 .write(true)
                 .open(self.reference.join(name))
-                .and_then(|file| file.set_modified(time))
-                .expect("set time of clone file");
+                .and_then(|file| {
+                    file.set_times(
+                        std::fs::FileTimes::new()
+                            .set_accessed(time)
+                            .set_modified(time),
+                    )
+                })
+                .expect("set times of clone file");
         }
 
         /// Makes a file of the clone look one pause older than it is.
@@ -6826,11 +6846,18 @@ mod tests {
         let first = fixture.compare(&fixture.branch).expect("comparison");
 
         let filler = fixture.fill(MAX_REFERENCE_REPO_BYTES / 2);
+        fixture.age(REFERENCE_REPO_MARK);
         assert_eq!(fixture.compare(&fixture.branch), Some(first.clone()));
         assert!(filler.exists(), "a clone below the limit is kept");
+        let mark = std::fs::metadata(fixture.reference.join(REFERENCE_REPO_MARK)).expect("mark");
+        let changed = mark.modified().expect("time of change");
+        assert!(
+            mark.accessed().expect("time of use") > changed + REFERENCE_REPO_PAUSE / 2,
+            "a mark in use is not tidied away"
+        );
 
+        // The time of change still tells that the clone is an old one.
         fixture.fill(MAX_REFERENCE_REPO_BYTES + 1);
-        fixture.age(REFERENCE_REPO_MARK);
         assert_eq!(fixture.compare(&fixture.branch), Some(first));
         assert!(!filler.exists(), "a clone above the limit is replaced");
     }
