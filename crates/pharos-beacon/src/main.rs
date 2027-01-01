@@ -2047,15 +2047,37 @@ fn belongs_to_this_user(_metadata: &std::fs::Metadata) -> bool {
 }
 
 /// Removes the reference clone; the next comparison starts a fresh one.
-/// Returns whether there was one to remove.
+/// Returns whether there was one to remove. `HEAD` goes first and the mark
+/// last, so a removal that breaks off leaves neither half a clone that looks
+/// whole nor a directory the beacon no longer knows as its own.
 fn discard_reference_repo(reference_dir: &Path) -> bool {
-    owns_reference_repo(reference_dir) && std::fs::remove_dir_all(reference_dir).is_ok()
+    let remove = || {
+        let head = reference_dir.join("HEAD");
+        if head.is_file() {
+            std::fs::remove_file(head)?;
+        }
+        for entry in std::fs::read_dir(reference_dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else if entry.file_name() != REFERENCE_REPO_MARK {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        std::fs::remove_file(reference_dir.join(REFERENCE_REPO_MARK))?;
+        std::fs::remove_dir(reference_dir)
+    };
+    owns_reference_repo(reference_dir) && remove().is_ok()
 }
 
-/// Creates the marked directory. Both steps refuse anything that is already
-/// there, so no one else's file is taken over or written through.
+/// Creates the marked directory, closed to every other user. Both steps refuse
+/// anything that is already there, so no one else's file is taken over or
+/// written through.
 fn create_reference_dir(reference_dir: &Path) -> std::io::Result<()> {
-    std::fs::create_dir(reference_dir)?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(reference_dir)?;
     create_mark(reference_dir, REFERENCE_REPO_MARK).inspect_err(|_| {
         let _ = std::fs::remove_dir(reference_dir);
     })
@@ -2108,52 +2130,49 @@ fn pause_reference_repo(reference_dir: &Path) {
     }
 }
 
-/// Starts a clone above the limit afresh. One that got there within a single
-/// pause would only do so again, so it rests first. Returns whether the
-/// comparison can go on now.
-fn limit_reference_repo(reference_dir: &Path) -> bool {
+/// Whether the clone is there and small enough to go on with. One above the
+/// limit is removed; if it got there within a single pause it would only do so
+/// again, so the comparison rests first.
+fn keep_reference_repo(reference_dir: &Path) -> bool {
+    if !reference_dir.join("HEAD").is_file() {
+        // Given up before a pause, or never completed.
+        discard_reference_repo(reference_dir);
+        return false;
+    }
     if directory_bytes(reference_dir).is_ok_and(|bytes| bytes <= MAX_REFERENCE_REPO_BYTES) {
         return true;
     }
     let young = within_reference_pause(&reference_dir.join(REFERENCE_REPO_MARK));
-    if !discard_reference_repo(reference_dir) {
-        return false;
-    }
-    if young {
+    if discard_reference_repo(reference_dir) && young {
         pause_reference_repo(reference_dir);
     }
-    !young
+    false
 }
 
 fn prepare_reference_repo(reference_dir: &Path) -> Option<()> {
     if !usable_reference_dir(reference_dir) {
         return None;
     }
-    if std::fs::symlink_metadata(reference_dir).is_ok() && !owns_reference_repo(reference_dir) {
-        // At most an empty directory, left by a start that ended before the
-        // mark was written; the system refuses to remove anything else.
-        std::fs::remove_dir(reference_dir).ok()?;
-    }
-    if reference_dir.is_dir() {
+    if owns_reference_repo(reference_dir) {
         let pause = reference_dir.join(REFERENCE_REPO_PAUSE_MARK);
         if within_reference_pause(&pause) {
             return None;
         }
         let _ = std::fs::remove_file(&pause);
-        if reference_dir.join("HEAD").is_file() {
-            limit_reference_repo(reference_dir).then_some(())?;
-        } else {
-            // Given up before the pause, or never completed.
-            discard_reference_repo(reference_dir).then_some(())?;
+        if keep_reference_repo(reference_dir) {
+            return Some(());
         }
+    } else {
+        // At most an empty directory, left by a start that ended before the
+        // mark was written; the system refuses to remove anything else.
+        let _ = std::fs::remove_dir(reference_dir);
     }
-    if !reference_dir.is_dir() {
-        let path = reference_dir.to_str()?.to_string();
-        create_reference_dir(reference_dir).ok()?;
-        if !git_success(&["init".into(), "--bare".into(), "--quiet".into(), path]) {
-            discard_reference_repo(reference_dir);
-            return None;
-        }
+    // Refuses whatever is still or already there, a resting one included.
+    create_reference_dir(reference_dir).ok()?;
+    let path = reference_dir.to_str()?.to_string();
+    if !git_success(&["init".into(), "--bare".into(), "--quiet".into(), path]) {
+        discard_reference_repo(reference_dir);
+        return None;
     }
     Some(())
 }
@@ -7004,8 +7023,34 @@ mod tests {
         assert!(create_mark(&other, REFERENCE_REPO_MARK).is_err());
         assert!(other.join("HEAD").is_file());
 
+        use std::os::unix::fs::PermissionsExt;
+        let access = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("access");
+        };
+        // Many of them, so one comes before HEAD in any directory order.
+        let locked: Vec<PathBuf> = (0..32).map(|n| other.join(format!("{n}"))).collect();
+        for directory in &locked {
+            std::fs::create_dir(directory).expect("create locked directory");
+            std::fs::write(directory.join("file"), "").expect("fill locked directory");
+            access(directory, 0o500);
+        }
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!discard_reference_repo(&other), "the removal breaks off");
+            assert!(!other.join("HEAD").exists(), "no half clone looks whole");
+            assert!(owns_reference_repo(&other), "and it stays the beacon's own");
+        }
+        locked.iter().for_each(|directory| access(directory, 0o700));
         assert!(discard_reference_repo(&other));
         assert!(!other.exists());
+
+        create_reference_dir(&other).expect("create clone");
+        let mode = std::fs::metadata(&other)
+            .expect("clone")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "closed to every other user");
+        assert!(create_reference_dir(&other).is_err(), "never taken over");
         let _ = std::fs::remove_dir_all(root);
     }
 
