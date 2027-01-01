@@ -57,9 +57,12 @@ const GIT_COMPARISON_TIMEOUT: Duration = Duration::from_secs(12);
 /// keeps commits only, about 4 MB for a history of 9,500 commits, and it shares
 /// a 32 MB `/tmp` with the container health state (PHAROS-372).
 const MAX_REFERENCE_REPO_BYTES: u64 = 8 * 1024 * 1024;
-/// How long the comparison rests when the clone cannot be kept small, so a
-/// history that does not fit is not downloaded again every minute.
-const REFERENCE_REPO_PAUSE: Duration = Duration::from_secs(6 * 3_600);
+/// How long the comparison rests when the clone does not fit, so the same
+/// download does not start again every minute.
+const REFERENCE_REPO_PAUSE: Duration = Duration::from_secs(3_600);
+/// Written first into every clone: only a directory with this mark, or a clone
+/// of an earlier release, is the beacon's own and may be removed.
+const REFERENCE_REPO_MARK: &str = "pharos-reference";
 const REFERENCE_REPO_PAUSE_MARK: &str = "pharos-paused";
 const NIXPKGS_CHANNEL_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_NIXPKGS_REVISION_BYTES: u64 = 128;
@@ -402,7 +405,7 @@ fn publish_report_failure(
     systemd_notify(&format!("STATUS=Report failed; {diagnostic}"));
     eprintln!("pharos-beacon: report failed ({diagnostic})");
     if generation.is_some_and(|generation| {
-        write_health_reclaiming_space(&nixcfg_reference_dir(), || {
+        write_health_reclaiming_space(health_path, &nixcfg_reference_dir(), || {
             write_beacon_failure(health_path, last_success_at, generation, failure)
         })
         .is_err()
@@ -705,22 +708,46 @@ fn write_beacon_failure(
 }
 
 /// The health state and the nixcfg reference clone share one small `/tmp`. The
-/// clone can be fetched again, the health state cannot wait: when a write
-/// fails, the clone gives its space back and the write is repeated once, so the
-/// clone never turns a reporting beacon unhealthy (PHAROS-372).
+/// clone can be fetched again, the health state cannot wait: when there is no
+/// space left to write it, the clone gives its own back and the write is
+/// repeated once, so the clone never turns a reporting beacon unhealthy
+/// (PHAROS-372). Any other error has nothing to do with the clone.
 fn write_health_reclaiming_space(
+    health_path: &Path,
     reference_dir: &Path,
     mut write: impl FnMut() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let Err(error) = write() else {
         return Ok(());
     };
-    if !reference_dir.join("HEAD").is_file() || !discard_reference_repo(reference_dir) {
+    let full = matches!(
+        error.kind(),
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+    );
+    if !full
+        || reference_dir.join(REFERENCE_REPO_PAUSE_MARK).exists()
+        || !shares_filesystem(health_path.parent(), reference_dir)
+        || !discard_reference_repo(reference_dir)
+    {
         return Err(error);
     }
     let repeated = write();
     pause_reference_repo(reference_dir);
     repeated
+}
+
+#[cfg(unix)]
+fn shares_filesystem(directory: Option<&Path>, reference_dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &Path| std::fs::metadata(path).map(|metadata| metadata.dev()).ok();
+    directory
+        .and_then(device)
+        .is_some_and(|wanted| device(reference_dir) == Some(wanted))
+}
+
+#[cfg(not(unix))]
+fn shares_filesystem(_directory: Option<&Path>, _reference_dir: &Path) -> bool {
+    false
 }
 
 /// The write itself; `_lock` is the caller's held marker lock, so this can
@@ -1979,8 +2006,7 @@ fn nixcfg_reference_dir() -> PathBuf {
     PathBuf::from("/tmp/pharos-nixcfg-reference.git")
 }
 
-/// Only a directory of its own below the temporary directory is ever written
-/// to or removed, and never through a symlink.
+/// The clone lives below the temporary directory and nowhere else.
 fn usable_reference_dir(reference_dir: &Path) -> bool {
     let temporary = std::env::temp_dir();
     reference_dir.is_absolute()
@@ -1989,16 +2015,53 @@ fn usable_reference_dir(reference_dir: &Path) -> bool {
         && !reference_dir
             .components()
             .any(|part| part == std::path::Component::ParentDir)
-        && !std::fs::symlink_metadata(reference_dir)
-            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+}
+
+/// Whether what sits at the clone's place was made by this beacon: a real
+/// directory of this user with the beacon's mark, or the bare repository that
+/// an earlier release left there. Everything else is neither used nor removed.
+fn owns_reference_repo(reference_dir: &Path) -> bool {
+    usable_reference_dir(reference_dir)
+        && std::fs::symlink_metadata(reference_dir)
+            .is_ok_and(|metadata| metadata.is_dir() && belongs_to_this_user(&metadata))
+        && (reference_dir.join(REFERENCE_REPO_MARK).is_file()
+            || (reference_dir.join("HEAD").is_file()
+                && reference_dir.join("objects/info/alternates").is_file()))
+}
+
+#[cfg(unix)]
+fn belongs_to_this_user(metadata: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    metadata.uid() == unsafe { libc::geteuid() }
+}
+
+#[cfg(not(unix))]
+fn belongs_to_this_user(_metadata: &std::fs::Metadata) -> bool {
+    true
 }
 
 /// Removes the reference clone; the next comparison starts a fresh one.
 /// Returns whether there was one to remove.
 fn discard_reference_repo(reference_dir: &Path) -> bool {
-    usable_reference_dir(reference_dir)
-        && reference_dir.is_dir()
-        && std::fs::remove_dir_all(reference_dir).is_ok()
+    owns_reference_repo(reference_dir) && std::fs::remove_dir_all(reference_dir).is_ok()
+}
+
+/// Creates the marked directory. Both steps refuse anything that is already
+/// there, so no one else's file is taken over or written through.
+fn create_reference_dir(reference_dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(reference_dir)?;
+    create_mark(reference_dir, REFERENCE_REPO_MARK).inspect_err(|_| {
+        let _ = std::fs::remove_dir(reference_dir);
+    })
+}
+
+fn create_mark(reference_dir: &Path, mark: &str) -> std::io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(reference_dir.join(mark))
+        .map(drop)
 }
 
 fn directory_bytes(directory: &Path) -> std::io::Result<u64> {
@@ -2015,37 +2078,40 @@ fn directory_bytes(directory: &Path) -> std::io::Result<u64> {
     Ok(total)
 }
 
-/// Whether the last change of a file is less than one pause ago.
+/// Whether the last change of a file is less than one pause ago. A time in the
+/// future comes from a clock that was set back and does not count.
 fn within_reference_pause(path: &Path) -> bool {
     std::fs::metadata(path)
         .and_then(|metadata| metadata.modified())
         .is_ok_and(|changed| {
             changed
                 .elapsed()
-                .map_or(true, |age| age < REFERENCE_REPO_PAUSE)
+                .is_ok_and(|age| age < REFERENCE_REPO_PAUSE)
         })
 }
 
-/// Lets the comparison rest. The mark takes the clone's place, so it goes with
-/// the temporary directory.
+/// Lets the comparison rest. The mark takes the place of the removed clone.
 fn pause_reference_repo(reference_dir: &Path) {
-    let _ = std::fs::create_dir_all(reference_dir)
-        .and_then(|()| std::fs::write(reference_dir.join(REFERENCE_REPO_PAUSE_MARK), ""));
-    eprintln!(
-        "pharos-beacon: the nixcfg history does not fit at {}; comparing again in {} hours",
-        reference_dir.display(),
-        REFERENCE_REPO_PAUSE.as_secs() / 3_600
-    );
+    if create_reference_dir(reference_dir)
+        .and_then(|()| create_mark(reference_dir, REFERENCE_REPO_PAUSE_MARK))
+        .is_ok()
+    {
+        eprintln!(
+            "pharos-beacon: no space for the nixcfg history at {}; comparing again in {} minutes",
+            reference_dir.display(),
+            REFERENCE_REPO_PAUSE.as_secs() / 60
+        );
+    }
 }
 
 /// Starts a clone above the limit afresh. One that got there within a single
-/// pause would only do so again, so it rests first. Returns whether the clone
-/// can be used now.
+/// pause would only do so again, so it rests first. Returns whether the
+/// comparison can go on now.
 fn limit_reference_repo(reference_dir: &Path) -> bool {
     if directory_bytes(reference_dir).is_ok_and(|bytes| bytes <= MAX_REFERENCE_REPO_BYTES) {
         return true;
     }
-    let young = within_reference_pause(&reference_dir.join("HEAD"));
+    let young = within_reference_pause(&reference_dir.join(REFERENCE_REPO_MARK));
     if !discard_reference_repo(reference_dir) {
         return false;
     }
@@ -2059,23 +2125,51 @@ fn prepare_reference_repo(reference_dir: &Path) -> Option<()> {
     if !usable_reference_dir(reference_dir) {
         return None;
     }
+    if std::fs::symlink_metadata(reference_dir).is_ok() && !owns_reference_repo(reference_dir) {
+        // At most an empty directory, left by a start that ended before the
+        // mark was written; the system refuses to remove anything else.
+        std::fs::remove_dir(reference_dir).ok()?;
+    }
     if reference_dir.is_dir() {
-        let mark = reference_dir.join(REFERENCE_REPO_PAUSE_MARK);
-        if within_reference_pause(&mark) {
+        let pause = reference_dir.join(REFERENCE_REPO_PAUSE_MARK);
+        if within_reference_pause(&pause) {
             return None;
         }
-        // A clone of an earlier release borrows from the host checkout.
-        if mark.exists() || reference_dir.join("objects/info/alternates").exists() {
+        // Besides a finished pause: a clone of an earlier release borrows from
+        // the host checkout, and one without a HEAD was never completed.
+        if pause.exists()
+            || reference_dir.join("objects/info/alternates").exists()
+            || !reference_dir.join("HEAD").is_file()
+        {
             discard_reference_repo(reference_dir).then_some(())?;
         } else {
             limit_reference_repo(reference_dir).then_some(())?;
         }
     }
-    if !reference_dir.join("HEAD").is_file() {
+    if !reference_dir.is_dir() {
         let path = reference_dir.to_str()?.to_string();
-        git_success(&["init".into(), "--bare".into(), "--quiet".into(), path]).then_some(())?;
+        create_reference_dir(reference_dir).ok()?;
+        if !git_success(&["init".into(), "--bare".into(), "--quiet".into(), path]) {
+            discard_reference_repo(reference_dir);
+            return None;
+        }
     }
     Some(())
+}
+
+/// Removes what an interrupted download left behind (git names these files
+/// `tmp_*`). Returns whether there was any, that is, whether data had begun to
+/// arrive.
+fn drop_partial_packs(reference_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(reference_dir.join("objects/pack")) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("tmp_"))
+        .filter(|entry| std::fs::remove_file(entry.path()).is_ok())
+        .count()
+        > 0
 }
 
 fn checkout_objects_dir(checkout: &str) -> Option<PathBuf> {
@@ -2128,16 +2222,21 @@ fn nixcfg_git_comparison_from_remote(
             wanted,
         ])
     };
+    let answer = |question: &[&str]| git_answer(reference_path, &checkout_objects, question);
+    let authoritative = format!("{local_ref}^{{commit}}");
     if !fetch(format!("+{remote_ref}:{local_ref}")) {
-        // An interrupted download leaves its partial pack behind.
-        if limit_reference_repo(reference_dir) {
-            discard_reference_repo(reference_dir);
+        // A clone that was complete before stays: the next fetch continues from
+        // it. A first download that broke off would start over every minute.
+        let broke_off = drop_partial_packs(reference_dir);
+        if broke_off
+            && answer(&["rev-parse", "--verify", "--quiet", &authoritative]).is_none()
+            && discard_reference_repo(reference_dir)
+        {
+            pause_reference_repo(reference_dir);
         }
         return None;
     }
-    let answer = |question: &[&str]| git_answer(reference_path, &checkout_objects, question);
-    let upstream_revision =
-        exact_revision(&answer(&["rev-parse", &format!("{local_ref}^{{commit}}")])?)?;
+    let upstream_revision = exact_revision(&answer(&["rev-parse", &authoritative])?)?;
     if upstream_revision == deployed_revision {
         return Some(NixcfgGitComparison {
             upstream_revision,
@@ -2149,9 +2248,13 @@ fn nixcfg_git_comparison_from_remote(
     // that one commit brings just what is missing; a commit that neither the
     // checkout nor the remote has stays unknown.
     let common = || answer(&["merge-base", &deployed_revision, &upstream_revision]);
-    let merge_base = exact_revision(
-        &common().or_else(|| fetch(deployed_revision.clone()).then(common).flatten())?,
-    )?;
+    let fetched = || {
+        fetch(deployed_revision.clone()) || {
+            drop_partial_packs(reference_dir);
+            false
+        }
+    };
+    let merge_base = exact_revision(&common().or_else(|| fetched().then(common).flatten())?)?;
     if merge_base == deployed_revision {
         let count = answer(&[
             "rev-list",
@@ -3930,7 +4033,7 @@ fn main() {
                 last_success_at = Some(succeeded_at);
                 consecutive_failures = 0;
                 if generation.as_ref().is_some_and(|generation| {
-                    write_health_reclaiming_space(&nixcfg_reference_dir(), || {
+                    write_health_reclaiming_space(&health_path, &nixcfg_reference_dir(), || {
                         write_beacon_health(&health_path, succeeded_at, generation)
                     })
                     .is_err()
@@ -6643,13 +6746,27 @@ mod tests {
             .collect()
         }
 
-        /// Makes a file of the clone look one pause older than it is.
-        fn age(&self, name: &str) {
+        fn set_time(&self, name: &str, time: SystemTime) {
             File::options()
                 .write(true)
                 .open(self.reference.join(name))
-                .and_then(|file| file.set_modified(SystemTime::now() - REFERENCE_REPO_PAUSE))
-                .expect("age clone file");
+                .and_then(|file| file.set_modified(time))
+                .expect("set time of clone file");
+        }
+
+        /// Makes a file of the clone look one pause older than it is.
+        fn age(&self, name: &str) {
+            self.set_time(name, SystemTime::now() - REFERENCE_REPO_PAUSE);
+        }
+
+        fn files(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(&self.reference)
+                .expect("read clone")
+                .map(|entry| entry.expect("entry").file_name().into_string())
+                .map(|name| name.expect("utf-8 name"))
+                .collect();
+            names.sort();
+            names
         }
 
         fn fill(&self, bytes: u64) -> PathBuf {
@@ -6702,7 +6819,7 @@ mod tests {
         assert!(filler.exists(), "a clone below the limit is kept");
 
         fixture.fill(MAX_REFERENCE_REPO_BYTES + 1);
-        fixture.age("HEAD");
+        fixture.age(REFERENCE_REPO_MARK);
         assert_eq!(fixture.compare(&fixture.branch), Some(first.clone()));
         assert!(!filler.exists(), "a clone above the limit is replaced");
 
@@ -6720,28 +6837,78 @@ mod tests {
         fixture.fill(MAX_REFERENCE_REPO_BYTES + 1);
         for _ in 0..2 {
             assert_eq!(fixture.compare(&fixture.branch), None);
-            let left: Vec<_> = std::fs::read_dir(&fixture.reference)
-                .expect("read resting clone")
-                .map(|entry| entry.expect("entry").file_name())
-                .collect();
-            assert_eq!(left, [REFERENCE_REPO_PAUSE_MARK]);
+            assert_eq!(
+                fixture.files(),
+                [REFERENCE_REPO_PAUSE_MARK, REFERENCE_REPO_MARK]
+            );
         }
 
         fixture.age(REFERENCE_REPO_PAUSE_MARK);
+        assert_eq!(fixture.compare(&fixture.branch), Some(first.clone()));
+
+        fixture.fill(MAX_REFERENCE_REPO_BYTES + 1);
+        assert_eq!(fixture.compare(&fixture.branch), None);
+        fixture.set_time(
+            REFERENCE_REPO_PAUSE_MARK,
+            SystemTime::now() + REFERENCE_REPO_PAUSE,
+        );
+        assert_eq!(
+            fixture.compare(&fixture.branch),
+            Some(first),
+            "a clock that was set back does not prolong the pause"
+        );
+    }
+
+    #[test]
+    fn offline_phase_keeps_a_complete_clone() {
+        let fixture = BranchFixture::new("offline");
+        let first = fixture.compare(&fixture.branch).expect("comparison");
+        let away = fixture.root.join("away.git");
+        std::fs::rename(&fixture.remote, &away).expect("move remote");
+        let partial = fixture.fill(1_000);
+        assert_eq!(fixture.compare(&fixture.branch), None);
+        assert!(!partial.exists(), "an interrupted download is removed");
+        assert_eq!(fixture.own_object_kinds().len(), 5);
+
+        // The branch is gone from the remote when it comes back.
+        std::fs::rename(&away, &fixture.remote).expect("move remote back");
+        test_git(&fixture.remote, &["update-ref", "-d", "refs/heads/branch"]);
+        test_git(
+            &fixture.remote,
+            &["reflog", "expire", "--expire=now", "--all"],
+        );
+        test_git(&fixture.remote, &["gc", "--quiet", "--prune=now"]);
         assert_eq!(fixture.compare(&fixture.branch), Some(first));
     }
 
     #[test]
-    fn failed_reference_fetch_leaves_nothing_behind() {
-        let fixture = BranchFixture::new("failed");
-        let first = fixture.compare(&fixture.branch).expect("comparison");
+    fn first_download_that_breaks_off_rests_but_a_missing_network_does_not() {
+        let fixture = BranchFixture::new("first");
         let away = fixture.root.join("away.git");
         std::fs::rename(&fixture.remote, &away).expect("move remote");
         assert_eq!(fixture.compare(&fixture.branch), None);
-        assert!(!fixture.reference.exists());
+        assert!(fixture.reference.join("HEAD").is_file());
+
+        fixture.fill(1_000);
+        assert_eq!(fixture.compare(&fixture.branch), None);
+        assert_eq!(
+            fixture.files(),
+            [REFERENCE_REPO_PAUSE_MARK, REFERENCE_REPO_MARK]
+        );
 
         std::fs::rename(&away, &fixture.remote).expect("move remote back");
-        assert_eq!(fixture.compare(&fixture.branch), Some(first));
+        assert_eq!(fixture.compare(&fixture.branch), None, "still resting");
+        fixture.age(REFERENCE_REPO_PAUSE_MARK);
+        assert!(fixture.compare(&fixture.branch).is_some());
+    }
+
+    #[test]
+    fn unfinished_reference_clone_is_started_afresh() {
+        let fixture = BranchFixture::new("unfinished");
+        std::fs::create_dir(&fixture.reference).expect("only the directory");
+        assert!(fixture.compare(&fixture.branch).is_some());
+        std::fs::remove_file(fixture.reference.join("HEAD")).expect("initialisation broke off");
+        assert!(fixture.compare(&fixture.branch).is_some());
     }
 
     #[test]
@@ -6752,46 +6919,58 @@ mod tests {
             LOCK_FIXTURE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let reference = root.join("reference.git");
-        let full = || std::io::Error::from(std::io::ErrorKind::StorageFull);
-        std::fs::create_dir_all(reference.join("objects")).expect("create clone");
-        std::fs::write(reference.join("HEAD"), "ref: refs/heads/main\n").expect("create HEAD");
+        let health = root.join("health");
+        let clone = reference.join("objects");
+        std::fs::create_dir_all(&root).expect("create root");
+        create_reference_dir(&reference).expect("create clone");
+        std::fs::create_dir(&clone).expect("fill clone");
+
+        let attempt = |health: &Path, kind: std::io::ErrorKind, recovers: bool| {
+            let mut writes = 0;
+            let result = write_health_reclaiming_space(health, &reference, || {
+                writes += 1;
+                if recovers && !clone.exists() {
+                    Ok(())
+                } else {
+                    Err(kind.into())
+                }
+            });
+            (writes, result.map_err(|error| error.kind()))
+        };
 
         let mut writes = 0;
-        write_health_reclaiming_space(&reference, || {
+        write_health_reclaiming_space(&health, &reference, || {
             writes += 1;
             Ok(())
         })
         .expect("first write succeeds");
         assert_eq!(writes, 1);
-        assert!(
-            reference.join("objects").is_dir(),
-            "a working write leaves the clone alone"
-        );
+        assert!(clone.is_dir(), "a working write leaves the clone alone");
 
-        let mut writes = 0;
-        write_health_reclaiming_space(&reference, || {
-            writes += 1;
-            if reference.join("objects").exists() {
-                Err(full())
-            } else {
-                Ok(())
-            }
-        })
-        .expect("write succeeds once the clone is gone");
-        assert_eq!(writes, 2);
+        for kind in [
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Other,
+        ] {
+            assert_eq!(attempt(&health, kind, true), (1, Err(kind)));
+            assert!(clone.is_dir(), "{kind} has nothing to do with the clone");
+        }
+
+        let full = std::io::ErrorKind::StorageFull;
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                attempt(Path::new("/proc/health"), full, true),
+                (1, Err(full))
+            );
+            assert!(clone.is_dir(), "another filesystem gains nothing");
+        }
+
+        assert_eq!(attempt(&health, full, true), (2, Ok(())));
         assert!(
             reference.join(REFERENCE_REPO_PAUSE_MARK).is_file(),
             "the clone does not take the space back at once"
         );
-
-        let mut writes = 0;
-        let error = write_health_reclaiming_space(&reference, || {
-            writes += 1;
-            Err(full())
-        })
-        .expect_err("nothing left to give back");
-        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
-        assert_eq!(writes, 1);
+        assert_eq!(attempt(&health, full, false), (1, Err(full)));
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -6805,16 +6984,28 @@ mod tests {
         ));
         let other = root.join("other");
         std::fs::create_dir_all(&other).expect("create other directory");
+        std::fs::write(other.join("HEAD"), "theirs").expect("create other file");
         let linked = root.join("linked");
         std::os::unix::fs::symlink(&other, &linked).expect("link");
 
-        assert!(!discard_reference_repo(&std::env::temp_dir()));
-        assert!(!discard_reference_repo(Path::new("relative")));
-        assert!(!discard_reference_repo(Path::new("/")));
-        assert!(!discard_reference_repo(&linked));
-        assert!(!discard_reference_repo(&root.join("linked/../other")));
-        assert!(!discard_reference_repo(&root.join("missing")));
-        assert!(other.is_dir());
+        for place in [
+            &std::env::temp_dir(),
+            Path::new("relative"),
+            Path::new("/"),
+            &other,
+            &linked,
+            &root.join("linked/../other"),
+            &root.join("missing"),
+        ] {
+            assert!(!discard_reference_repo(place), "{}", place.display());
+        }
+        assert_eq!(prepare_reference_repo(&other), None);
+        assert_eq!(prepare_reference_repo(&linked), None);
+        create_mark(&other, REFERENCE_REPO_MARK).expect("mark");
+        assert!(!discard_reference_repo(&linked), "a link is never followed");
+        assert!(create_mark(&other, REFERENCE_REPO_MARK).is_err());
+        assert!(other.join("HEAD").is_file());
+
         assert!(discard_reference_repo(&other));
         assert!(!other.exists());
         let _ = std::fs::remove_dir_all(root);
