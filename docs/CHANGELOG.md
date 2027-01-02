@@ -1,5 +1,10 @@
 # Pharos Changelog
 
+## 270102104956.0.0 - 2027-01-02
+
+- Signing out now ends only the session that drew the page. If somebody else has signed in to the same browser since, an old Fleet page can no longer sign that person out (PHAROS-371).
+- The beacon keeps its reference clone of the configuration repository small, starts it afresh when it grows too large, and removes only a clone it made itself. Before, the clone could fill the container's 32 MB of temporary space, and the container then counted as unhealthy although its reports arrived (PHAROS-372).
+
 ## 261222071525.0.0 - 2026-12-22
 
 - Hiding and unhiding a host now counts only for the person whose page it is: if somebody else has signed in to the same browser since, the server refuses the click and nothing is hidden or shown for them. The host menu tells you when it continues further down, the note about a failed refresh stays clear of the control you are using, and the minute refresh keeps the service section you had reached. A copy that fails late no longer moves your focus (PHAROS-367).
