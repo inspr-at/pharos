@@ -3,7 +3,7 @@
 ## 270102104956.0.0 - 2027-01-02
 
 - Signing out now ends only the session that drew the page. If somebody else has signed in to the same browser since, an old Fleet page can no longer sign that person out (PHAROS-371).
-- The beacon keeps its reference clone of the configuration repository small and removes only a clone it made itself, and only when space runs short. Before, the clone could fill the container's 32 MB of temporary space, and the container then counted as unhealthy although its reports arrived (PHAROS-372).
+- The beacon keeps its reference clone of the configuration repository small, starts it afresh when it grows too large, and removes only a clone it made itself. Before, the clone could fill the container's 32 MB of temporary space, and the container then counted as unhealthy although its reports arrived (PHAROS-372).
 
 ## 261222071525.0.0 - 2026-12-22
 
